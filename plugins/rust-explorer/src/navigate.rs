@@ -140,11 +140,11 @@ pub(super) fn label(dir: &PathBuf) -> String {
     dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-pub(super) fn col(list: HWND, i: i32, text: &str, width: i32, right: bool) {
+pub(super) fn col(list: HWND, i: i32, text: &str, width: i32) {
     let mut t = w(text);
     let mut c: LVCOLUMNW = unsafe { std::mem::zeroed() };
     c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT; c.pszText = t.as_mut_ptr(); c.cx = width;
-    c.fmt = if right { LVCFMT_RIGHT } else { LVCFMT_LEFT };
+    c.fmt = LVCFMT_LEFT; // every column, Size included, is drawn left-aligned by `list_draw`
     put(list, LVM_INSERTCOLUMNW, i as usize, &c as *const _ as isize);
 }
 

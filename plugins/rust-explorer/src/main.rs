@@ -164,6 +164,7 @@ const MENU_PROPERTIES: u32 = 0x9016;
 const MENU_MORE: u32 = 0x9017;
 const MENU_WALLPAPER: u32 = 0x9018;
 const MENU_LOCATION: u32 = 0x9019;
+const MENU_NEW_TAB: u32 = 0x901A;
 
 
 #[cfg(test)]
@@ -2124,7 +2125,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_TIMER if !desk() && wp == 11 => { refresh_if_changed(h); 0 }
             WM_TIMER if !desk() && wp == 12 => {
                 KillTimer(h, 12);
-                if SORT_COL.load(Relaxed) == 3 { resort_by_size(ST.with_borrow(|st| st.list)); }
+                // a name box was open: try again shortly
+                if SORT_COL.load(Relaxed) == 3 && !resort_by_size(ST.with_borrow(|st| st.list)) { SetTimer(h, 12, 300, None); }
                 0
             }
             // waits out a drag or an open name box

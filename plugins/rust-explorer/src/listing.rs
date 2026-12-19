@@ -255,9 +255,10 @@ pub(super) fn sort_and_regroup(st: &mut State, col: usize, asc: bool) -> usize {
 /// The list is sorted by Size and folder sizes keep arriving: sort again, with the selection and the focus kept on
 /// the same items (by name), so the chosen rows stay chosen when they move. The rows of folded date groups take
 /// part too (they are in `hidden`). Nothing to do in the thumbnail views, where sizes are not listed.
-pub(super) fn resort_by_size(list: HWND) {
-    if ST.with_borrow(|st| st.thumbs || st.grouped_icons) { return; }
-    if unsafe { SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) } != 0 { return; } // a name box is open: its row must not move
+/// False = a name box is open; its row must not move, so the caller tries again later.
+pub(super) fn resort_by_size(list: HWND) -> bool {
+    if ST.with_borrow(|st| st.thumbs || st.grouped_icons) { return true; }
+    if unsafe { SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) } != 0 { return false; }
     let (sel, focus, asc) = ST.with_borrow(|st| {
         let mut sel: Vec<String> = Vec::new();
         let mut i = -1isize;
@@ -274,7 +275,7 @@ pub(super) fn resort_by_size(list: HWND) {
     item.stateMask = LVIS_SELECTED | LVIS_FOCUSED; // the old indices hold other rows now
     put(list, LVM_SETITEMSTATE, usize::MAX, &item as *const _ as isize);
     let n = ST.with_borrow_mut(|st| sort_and_regroup(st, 3, asc));
-    if n == 0 { return; }
+    if n == 0 { return true; }
     ST.with_borrow(|st| {
         for (i, r) in st.rows.iter().enumerate() {
             let state = (if !r.hdr && sel.contains(&r.name) { LVIS_SELECTED } else { 0 })
@@ -286,6 +287,7 @@ pub(super) fn resort_by_size(list: HWND) {
         }
     });
     put(list, LVM_REDRAWITEMS, 0, n as isize - 1);
+    true
 }
 
 /// Explorer's "Type" column in short form: "File folder", "TXT file", "File".
