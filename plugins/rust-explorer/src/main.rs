@@ -1896,7 +1896,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let old = ui::sc(96) as isize;
                 let dpi = (wp & 0xFFFF) as isize;
                 if dpi == 0 || dpi == old { return 0; }
-                let (list, main_list) = ST.with_borrow(|st| (st.list, st.main_list));
+                let list = ST.with_borrow(|st| st.list);
                 ui::set_dpi(dpi as u32);
                 if desk() {
                     // The desktop spans the virtual screen, independently of the suggested window rectangle.
@@ -1904,17 +1904,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     place_desk_list(list);
                     InvalidateRect(list, ptr::null(), 1);
                 } else {
-                    let widths = [0, 1, 2, 3].map(|i| put(main_list, LVM_GETCOLUMNWIDTH, i, 0));
-                    ui::restyle(h);
+                    ui::restyle(h); // re-measures the columns at the new DPI
                     let r = &*(lp as *const RECT);
                     SetWindowPos(h, ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                     let mut client = RECT::default();
                     GetClientRect(h, &mut client);
                     ui::layout_children(client.right, client.bottom);
-                    // Layout normally fills the Name column; across a DPI change, scale the user's actual widths instead.
-                    for (i, width) in widths.into_iter().enumerate() {
-                        put(main_list, LVM_SETCOLUMNWIDTH, i, (width * dpi + old / 2) / old);
-                    }
                 }
                 0
             }

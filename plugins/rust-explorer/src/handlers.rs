@@ -273,6 +273,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 SORT_COL.store(c, Relaxed);
                 SORT_ASC.store(asc, Relaxed);
                 let n = ST.with_borrow_mut(|st| sort_and_regroup(st, c, asc));
+                ui::measure_columns(list); // the sort arrow moved: the header widths changed
                 reset_thumbs();
                 if ST.with_borrow(|st| st.thumbs) { ui::thumb_spacing(list); } // rows moved: fit their labels again
                 put(list, LVM_REDRAWITEMS, 0, n as isize - 1);

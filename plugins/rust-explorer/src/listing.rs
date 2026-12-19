@@ -454,7 +454,7 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
     }
     unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
     shellwin::navigated(&dir);
-    if !desk() { list_view(list, this_pc(&dir)); ui::place_edit(tab); }
+    if !desk() { list_view(list, this_pc(&dir)); unsafe { ui::measure_columns(main_list) }; ui::place_edit(tab); }
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
     reset_thumbs();

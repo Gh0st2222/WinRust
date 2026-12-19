@@ -19,6 +19,7 @@ pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 pub const CHROME_H: i32 = 88;
 pub const STATUS_H: i32 = 26;
 pub const LIST_EDGE: i32 = 10; // the narrow right-clickable strip beside the file list
+pub const LIST_LEFT: i32 = 10; // the matching strip between the navigation pane and the list
 pub const WM_UI: u32 = WM_APP + 4; // chrome -> window: wp = action (see Hit), lp = tab index
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 
@@ -80,6 +81,8 @@ thread_local! {
     static PRESS: Cell<(i32, u64)> = const { Cell::new((i32::MIN, 0)) };
     static BRUSH: Cell<isize> = const { Cell::new(0) }; // address box background
     static NEW_W: Cell<i32> = const { Cell::new(0) }; // width of the New button at this DPI and font
+    static COL_W: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // wanted widths of Date modified, Type, Size (0: not measured yet)
+    static COL_MIN: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // their header widths: the smallest they shrink to
 }
 
 pub fn init_scale() {
@@ -91,7 +94,7 @@ pub fn init_scale() {
 }
 
 pub fn set_dpi(dpi: u32) {
-    if dpi != 0 { SCALE.set(dpi as f32 / 96.0); NEW_W.set(0); }
+    if dpi != 0 { SCALE.set(dpi as f32 / 96.0); NEW_W.set(0); COL_W.set([0; 3]); COL_MIN.set([0; 3]); }
 }
 
 pub fn sc(v: i32) -> i32 { (v as f32 * SCALE.get()).round() as i32 }
@@ -171,6 +174,7 @@ pub unsafe fn restyle(h: HWND) {
         1
     }
     NEW_W.set(0); // the New button is measured again with the new style's font
+    COL_W.set([0; 3]); COL_MIN.set([0; 3]); // the columns are measured again with the new style's font
     let old_brush = BRUSH.replace(0);
     if old_brush != 0 { DeleteObject(old_brush as HGDIOBJ); }
     let (a, b) = FONTS.replace((0, 0)); // keep old fonts alive until the controls switch to their replacements
@@ -178,6 +182,7 @@ pub unsafe fn restyle(h: HWND) {
     if list.is_null() { EnumChildWindows(h, Some(each), 0); } // Recycle Bin owns its controls
     else {
         style_browser_list(list, edit);
+        measure_columns(list);
         if !glist.is_null() {
             style_browser_list(glist, edit);
             // a new style or DPI changes the row height (and the border's colour): re-fit the date group boxes
@@ -720,12 +725,108 @@ unsafe fn draw_dimmed(himl: isize, icon: i32, dc: HDC, x: i32, y: i32, w: i32, h
     DeleteDC(mdc);
 }
 
-/// Name column takes what the other three leave, so the list never needs a horizontal scrollbar.
+/// Column widths for a list `avail` px wide: Name takes what the other three leave; the other three keep their
+/// wanted widths while Name can stay at least `min_name`, else they shrink toward their minimums together.
+fn column_widths(avail: i32, want: [i32; 3], min: [i32; 3], min_name: i32) -> [i32; 4] {
+    let mut rest = want;
+    let sum: i32 = rest.iter().sum();
+    if avail - sum < min_name {
+        let floor: i32 = min.iter().sum();
+        let room = (avail - min_name).max(0);
+        if room <= floor {
+            rest = min;
+        } else {
+            let spare = (sum - floor).max(1);
+            let take = room - floor;
+            for k in 0..3 {
+                let extra = (rest[k] - min[k]).max(0);
+                rest[k] = min[k] + (extra * take + spare / 2) / spare;
+            }
+        }
+    }
+    let name = (avail - rest.iter().sum::<i32>()).max(min_name);
+    [name, rest[0], rest[1], rest[2]]
+}
+
+/// Name column takes what the other three leave, so the list never needs a horizontal scrollbar (Recycle Bin).
 pub unsafe fn fit_columns(list: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
     let rest: i32 = (1..4).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).sum();
     SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, (cr.right - rest).max(sc(200)) as isize);
+}
+
+/// Fits the browser list's columns to its width with the widths `measure_columns` took: Date modified, Type and
+/// Size keep the room their header and widest value need, Name takes the rest; on a narrow window the three
+/// detail columns shrink toward their headers first, so no horizontal scrollbar appears.
+pub unsafe fn fit_browser_columns(list: HWND) {
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(list, &mut cr);
+    let (mut want, mut min) = (COL_W.with(|c| c.get()), COL_MIN.with(|c| c.get()));
+    if want == [0; 3] {
+        want = [1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
+        min = want;
+    }
+    for (i, w) in column_widths(cr.right, want, min, sc(200)).into_iter().enumerate() {
+        if SendMessageW(list, LVM_GETCOLUMNWIDTH, i, 0) as i32 != w {
+            SendMessageW(list, LVM_SETCOLUMNWIDTH, i, w as isize);
+        }
+    }
+}
+
+/// Measures the header and the widest value of the Date modified, Type and Size columns for the current rows and
+/// fits the columns. Call after a load, a search, a sort, or a style / DPI change.
+pub unsafe fn measure_columns(list: HWND) {
+    let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+    if hdr.is_null() { return; }
+    let dc = GetDC(list);
+    let (f_head, f_bold, f_det) = (font(13, 400, ui_face()) as HFONT, font(13, 600, ui_face()) as HFONT, font(13, 400, ui_face()) as HFONT);
+    let sorted = SORT_COL.load(Relaxed).min(3);
+    let mut min = [0i32; 3];
+    for (k, m) in min.iter_mut().enumerate() {
+        let i = k + 1;
+        let mut buf = [0u16; 128];
+        let mut it: HDITEMW = std::mem::zeroed();
+        it.mask = HDI_TEXT;
+        it.pszText = buf.as_mut_ptr();
+        it.cchTextMax = 128;
+        SendMessageW(hdr, HDM_GETITEMW, i, &mut it as *mut _ as isize);
+        let mut label = wstr(buf.as_ptr());
+        if sorted == i { label.push_str(if SORT_ASC.load(Relaxed) { "  \u{2191}" } else { "  \u{2193}" }); }
+        let old = SelectObject(dc, if sorted == i { f_bold } else { f_head } as HGDIOBJ);
+        *m = label_width(dc, &label) + sc(22);
+        SelectObject(dc, old);
+    }
+    let mut want = min;
+    let old = SelectObject(dc, f_det as HGDIOBJ);
+    let mut fit = |k: usize, s: &str, pad: i32| {
+        let w = label_width(dc, s) + sc(pad);
+        want[k] = want[k].max(w.min(sc(280).max(min[k])));
+    };
+    ST.with_borrow(|st| {
+        let drives = this_pc(&st.dir) && !searching();
+        let search = searching();
+        for r in st.rows.iter().filter(|r| !r.hdr).take(2000) {
+            if drives {
+                fit(0, &drive_text(&r.name, 1), 18);
+                fit(1, &drive_text(&r.name, 2), 18);
+                fit(2, &drive_text(&r.name, 3), 14);
+            } else {
+                fit(0, &friendly_date(r.time), 18);
+                let kind = if search && Path::new(&r.name).is_absolute() {
+                    Path::new(&r.name).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned())
+                } else { type_text(&r.name, r.dir) };
+                fit(1, &kind, 18);
+                if !r.dir { fit(2, &size_text(r.size), 14); }
+            }
+        }
+    });
+    SelectObject(dc, old);
+    ReleaseDC(list, dc);
+    for f in [f_head, f_bold, f_det] { DeleteObject(f as HGDIOBJ); }
+    COL_MIN.set(min);
+    COL_W.set(want);
+    fit_browser_columns(list);
 }
 
 /// This PC shows free and total space where a folder shows date and size.
@@ -1135,15 +1236,17 @@ pub unsafe fn paint_status(h: HWND) {
     let dc = BeginPaint(h, &mut ps);
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);
-    // the margin beside the list belongs to the window, not the list: right-clicking it opens the folder's menu
+    // the margins beside the list belong to the window, not the list: right-clicking them opens the folder's menu
     let (top, bottom) = (sc(CHROME_H), cr.bottom - sc(STATUS_H));
-    let edge = sc(LIST_EDGE);
-    if cr.right > edge && bottom > top {
-        let gutter = rc(cr.right - edge, top, cr.right, bottom);
-        let gb = CreateSolidBrush(pal().bg);
-        FillRect(dc, &gutter, gb);
-        DeleteObject(gb);
-        winrust_common::style::backdrop(dc, gutter, sc(100) as f32 / 100.0);
+    let nw = if cr.right > sc(760) { sc(NAV_W) } else { 0 };
+    if bottom > top {
+        for g in [rc(nw, top, nw + sc(LIST_LEFT), bottom), rc(cr.right - sc(LIST_EDGE), top, cr.right, bottom)] {
+            if g.right <= g.left { continue; }
+            let gb = CreateSolidBrush(pal().bg);
+            FillRect(dc, &g, gb);
+            DeleteObject(gb);
+            winrust_common::style::backdrop(dc, g, sc(100) as f32 / 100.0);
+        }
     }
     let strip = rc(0, cr.bottom - sc(STATUS_H), cr.right, cr.bottom);
     let bg = CreateSolidBrush(pal().bg);
@@ -1535,12 +1638,13 @@ pub unsafe fn layout_children(cw: i32, ch: i32) {
     let h = (ch - top - status).max(0);
     MoveWindow(chrome, 0, 0, cw, top, 1);
     MoveWindow(nav, 0, top, nw, h, 1);
-    let lw = (cw - nw - sc(LIST_EDGE)).max(0); // leave the narrow right-clickable margin beside the list
+    let lx = nw + sc(LIST_LEFT);
+    let lw = (cw - lx - sc(LIST_EDGE)).max(0); // leave the narrow right-clickable margins beside the list
     if !main_list.is_null() {
-        MoveWindow(main_list, nw, top, lw, h, 1);
-        fit_columns(main_list);
+        MoveWindow(main_list, lx, top, lw, h, 1);
+        fit_browser_columns(main_list);
     }
-    if !glist.is_null() { MoveWindow(glist, nw, top, lw, h, 1); }
+    if !glist.is_null() { MoveWindow(glist, lx, top, lw, h, 1); }
 }
 
 /// The pane's scroll offset after moving by `by` px: never past the first or the last item.
@@ -1932,5 +2036,25 @@ mod new_button_tests {
         ST.with_borrow_mut(|st| st.dir = PathBuf::from(THIS_PC));
         let pc = layout(sc(1000), 1);
         assert_eq!((pc.new.left, pc.new.right), (0, 0), "no New button in This PC");
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    #[test]
+    fn detail_columns_fit_their_content_and_name_takes_the_rest() {
+        // a wide list: the detail columns keep their wanted widths, Name gets the rest
+        assert_eq!(column_widths(900, [120, 80, 60], [100, 60, 50], 200), [640, 120, 80, 60]);
+        // a narrow list: the detail columns shrink toward their header widths, Name stays usable
+        let w = column_widths(420, [120, 80, 60], [100, 60, 50], 200);
+        assert_eq!(w[0], 200);
+        assert!(w[1] >= 100 && w[1] <= 120);
+        assert!(w[2] >= 60 && w[2] <= 80);
+        assert!(w[3] >= 50 && w[3] <= 60);
+        assert_eq!(w.iter().sum::<i32>(), 420, "the columns fit the list exactly");
+        // too narrow even for the headers: Name keeps its minimum and the detail columns their headers
+        assert_eq!(column_widths(300, [120, 80, 60], [100, 60, 50], 200), [200, 100, 60, 50]);
     }
 }

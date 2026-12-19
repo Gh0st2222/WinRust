@@ -81,6 +81,7 @@ pub(super) fn search(h: HWND, q: &str) {
         st.rows = rows; st.list
     });
     list_view(list, false);
+    unsafe { ui::measure_columns(list) };
     reset_thumbs();
     put(list, LVM_DELETEALLITEMS, 0, 0);
     put(list, LVM_SETITEMCOUNT, n, 0);
