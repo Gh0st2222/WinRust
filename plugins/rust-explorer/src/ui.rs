@@ -18,8 +18,8 @@ pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 
 pub const CHROME_H: i32 = 88;
 pub const STATUS_H: i32 = 26;
-pub const LIST_EDGE: i32 = 10; // the narrow right-clickable strip beside the file list
-pub const LIST_LEFT: i32 = 14; // the strip between the navigation pane and the list, in the list's own colour
+pub const LIST_EDGE: i32 = 14; // the right-clickable strip beside the file list, in the list's own colour
+pub const LIST_LEFT: i32 = 14; // the matching strip between the navigation pane and the list
 pub const WM_UI: u32 = WM_APP + 4; // chrome -> window: wp = action (see Hit), lp = tab index
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 
@@ -1427,31 +1427,27 @@ pub unsafe fn paint_status(h: HWND) {
     let (top, bottom) = (sc(CHROME_H), cr.bottom - sc(STATUS_H));
     let nw = if cr.right > sc(760) { sc(NAV_W) } else { 0 };
     if bottom > top {
-        // the left margin is part of the list's inside: the same colour as the list body, and beside the column
-        // header the same as the header bar, so the header runs on to the navigation pane without a notch
-        let lg = rc(nw, top, nw + sc(LIST_LEFT), bottom);
-        if lg.right > lg.left {
+        // both margins are part of the list's inside: the same colour as the list body, and beside the column
+        // header the same as the header bar, so the header runs on to the pane and the window edge without a notch
+        let list = ST.with(|c| c.try_borrow().ok().map_or(ptr::null_mut(), |s| s.list));
+        let hdr: HWND = if list.is_null() { ptr::null_mut() } else { SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND };
+        let mut hr: RECT = std::mem::zeroed();
+        let header_h = if !hdr.is_null() && IsWindowVisible(hdr) != 0 && GetClientRect(hdr, &mut hr) != 0 { hr.bottom.max(0) } else { 0 };
+        let margin = |r: RECT| unsafe {
+            if r.right <= r.left { return; }
             let b = CreateSolidBrush(listbg());
-            FillRect(dc, &lg, b);
+            FillRect(dc, &r, b);
             DeleteObject(b);
-            let list = ST.with(|c| c.try_borrow().ok().map_or(ptr::null_mut(), |s| s.list));
-            let hdr: HWND = if list.is_null() { ptr::null_mut() } else { SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND };
-            let mut hr: RECT = std::mem::zeroed();
-            if !hdr.is_null() && IsWindowVisible(hdr) != 0 && GetClientRect(hdr, &mut hr) != 0 && hr.bottom > 0 {
-                let hg = rc(nw, top, nw + sc(LIST_LEFT), (top + hr.bottom).min(bottom));
+            if header_h > 0 {
+                let hg = rc(r.left, top, r.right, (top + header_h).min(bottom));
                 let b = CreateSolidBrush(pal().bg);
                 FillRect(dc, &hg, b);
                 DeleteObject(b);
                 winrust_common::style::backdrop(dc, hg, sc(100) as f32 / 100.0);
             }
-        }
-        let rg = rc(cr.right - sc(LIST_EDGE), top, cr.right, bottom);
-        if rg.right > rg.left {
-            let gb = CreateSolidBrush(pal().bg);
-            FillRect(dc, &rg, gb);
-            DeleteObject(gb);
-            winrust_common::style::backdrop(dc, rg, sc(100) as f32 / 100.0);
-        }
+        };
+        margin(rc(nw, top, nw + sc(LIST_LEFT), bottom));
+        margin(rc(cr.right - sc(LIST_EDGE), top, cr.right, bottom));
     }
     let strip = rc(0, cr.bottom - sc(STATUS_H), cr.right, cr.bottom);
     let bg = CreateSolidBrush(pal().bg);
@@ -1844,7 +1840,7 @@ pub unsafe fn layout_children(cw: i32, ch: i32) {
     MoveWindow(chrome, 0, 0, cw, top, 1);
     MoveWindow(nav, 0, top, nw, h, 1);
     let lx = nw + sc(LIST_LEFT);
-    let lw = (cw - lx - sc(LIST_EDGE)).max(0); // leave the narrow right-clickable margins beside the list
+    let lw = (cw - lx - sc(LIST_EDGE)).max(0); // leave the matching right-clickable margin beside the list
     if !main_list.is_null() {
         MoveWindow(main_list, lx, top, lw, h, 1);
         fit_browser_columns(main_list);
