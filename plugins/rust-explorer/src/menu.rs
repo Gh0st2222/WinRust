@@ -198,9 +198,10 @@ fn ours<'a>(ctl: u32, data: usize) -> Option<&'a Entry> {
     Some(unsafe { &*p }) // boxed: stays put until `track` clears the list, after the menu is gone
 }
 
+/// Label and shortcut (after a tab) of a row. Our own items can carry a shortcut too, e.g. "New folder\tCtrl+Shift+N".
 fn parts(e: &Entry) -> (&[u16], &[u16]) {
     let text = &e.label[..e.msaa_len as usize];
-    if let Some(i) = text.iter().position(|&ch| e.shell && ch == b'\t' as u16) {
+    if let Some(i) = text.iter().position(|&ch| ch == b'\t' as u16) {
         (&text[..i], &text[i + 1..])
     } else {
         (text, &[])
@@ -341,12 +342,13 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         let f = font(14, if e.default { 600 } else { 400 }, ui_face()) as HFONT;
         let old = SelectObject(dc, f);
         let (label, shortcut) = parts(e);
+        let hint = if shortcut.is_empty() { 0 } else { sc(24) + label_width(dc, shortcut) };
         let width = if e.shell {
-            label_width(dc, label) + if shortcut.is_empty() { 0 } else { sc(24) + label_width(dc, shortcut) }
+            label_width(dc, label) + hint
         } else {
             let mut extent = SIZE::default();
             GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32, &mut extent);
-            extent.cx
+            extent.cx + hint
         };
         SelectObject(dc, old);
         DeleteObject(f);

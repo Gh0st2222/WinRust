@@ -18,6 +18,7 @@ pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 
 pub const CHROME_H: i32 = 88;
 pub const STATUS_H: i32 = 26;
+pub const LIST_EDGE: i32 = 10; // the narrow right-clickable strip beside the file list
 pub const WM_UI: u32 = WM_APP + 4; // chrome -> window: wp = action (see Hit), lp = tab index
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 
@@ -31,6 +32,7 @@ const SEARCH: i32 = 5;
 const VIEW: i32 = 6;
 const PLUS: i32 = 7;
 const MORE: i32 = 8; // the folder menu
+const NEW: i32 = 9; // the New button with its drop-down
 const CMD: i32 = 10; // + 0..5: cut, copy, paste, rename, delete (Windows 11 command buttons)
 const CMD_GLYPHS: [&str; 5] = ["\u{E8C6}", "\u{E8C8}", "\u{E77F}", "\u{E8AC}", "\u{E74D}"];
 const TAB: i32 = 100; // + index
@@ -77,6 +79,7 @@ thread_local! {
     static HOT: Cell<i32> = const { Cell::new(NONE) };
     static PRESS: Cell<(i32, u64)> = const { Cell::new((i32::MIN, 0)) };
     static BRUSH: Cell<isize> = const { Cell::new(0) }; // address box background
+    static NEW_W: Cell<i32> = const { Cell::new(0) }; // width of the New button at this DPI and font
 }
 
 pub fn init_scale() {
@@ -88,7 +91,7 @@ pub fn init_scale() {
 }
 
 pub fn set_dpi(dpi: u32) {
-    if dpi != 0 { SCALE.set(dpi as f32 / 96.0); }
+    if dpi != 0 { SCALE.set(dpi as f32 / 96.0); NEW_W.set(0); }
 }
 
 pub fn sc(v: i32) -> i32 { (v as f32 * SCALE.get()).round() as i32 }
@@ -167,6 +170,7 @@ pub unsafe fn restyle(h: HWND) {
         }
         1
     }
+    NEW_W.set(0); // the New button is measured again with the new style's font
     let old_brush = BRUSH.replace(0);
     if old_brush != 0 { DeleteObject(old_brush as HGDIOBJ); }
     let (a, b) = FONTS.replace((0, 0)); // keep old fonts alive until the controls switch to their replacements
@@ -843,9 +847,31 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
 
 // ---------- layout and hit testing ----------
 
-struct Layout { tabs: Vec<RECT>, close: Vec<RECT>, plus: RECT, back: RECT, fwd: RECT, up: RECT, reload: RECT, pill: RECT, search: RECT, view: RECT, more: RECT, cmds: Vec<RECT> }
+struct Layout { tabs: Vec<RECT>, close: Vec<RECT>, plus: RECT, back: RECT, fwd: RECT, up: RECT, reload: RECT, new: RECT, pill: RECT, search: RECT, view: RECT, more: RECT, cmds: Vec<RECT> }
 
 fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
+
+/// Width of the New button: glyph, the translated label and the drop-down chevron at the window DPI.
+fn new_button_w() -> i32 {
+    NEW_W.with(|c| {
+        if c.get() > 0 { return c.get(); }
+        let text_w = unsafe {
+            let dc = GetDC(ptr::null_mut());
+            let f = font(13, 400, ui_face()) as HFONT;
+            let old = SelectObject(dc, f);
+            let label = w(new_label());
+            let mut sz: SIZE = std::mem::zeroed();
+            GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut sz);
+            SelectObject(dc, old);
+            DeleteObject(f);
+            ReleaseDC(ptr::null_mut(), dc);
+            sz.cx
+        };
+        let width = (text_w + sc(54)).max(sc(74));
+        c.set(width);
+        width
+    })
+}
 
 fn layout(cw: i32, n: usize) -> Layout {
     let (ty0, ty1) = (sc(8), sc(36));
@@ -860,11 +886,15 @@ fn layout(cw: i32, n: usize) -> Layout {
     let view = rc(more.left - sc(4) - bs, by0, more.left - sc(4), by1);
     let search = rc(view.left - sc(4) - bs, by0, view.left - sc(4), by1);
     let reload = btn(3);
+    let (can_new, drives) = ST.with(|s| s.try_borrow().map_or((false, false), |s| (can_create(&s.dir), this_pc(&s.dir))));
+    let new = if can_new { let l = reload.right + sc(6); rc(l, by0, l + new_button_w(), by1) } else { rc(0, 0, 0, 0) };
+    let start = if can_new { new.right } else { reload.right } + sc(8);
     // command buttons only while the address pill keeps a usable width
-    let drives = ST.with(|s| s.try_borrow().is_ok_and(|s| this_pc(&s.dir)));
-    let cmds: Vec<RECT> = if cw >= sc(900) && !drives { (4..9).map(btn).collect() } else { vec![] };
-    let pill = rc(cmds.last().unwrap_or(&reload).right + sc(8), by0, search.left - sc(8), by1);
-    Layout { tabs, close, plus, back: btn(0), fwd: btn(1), up: btn(2), reload, pill, search, view, more, cmds }
+    let cmds: Vec<RECT> = if cw >= sc(900) && !drives {
+        (0..5).map(|i| { let l = start + i * (bs + sc(4)); rc(l, by0, l + bs, by1) }).collect()
+    } else { vec![] };
+    let pill = rc(cmds.last().map_or(start, |r| r.right + sc(8)), by0, search.left - sc(8), by1);
+    Layout { tabs, close, plus, back: btn(0), fwd: btn(1), up: btn(2), reload, new, pill, search, view, more, cmds }
 }
 
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
@@ -880,11 +910,25 @@ pub unsafe fn tab_at(chrome: HWND, x: i32, y: i32) -> Option<usize> {
 fn hit(l: &Layout, x: i32, y: i32) -> i32 {
     for (i, c) in l.close.iter().enumerate() { if inside(c, x, y) && l.tabs.len() > 1 { return CLOSE + i as i32; } }
     for (i, t) in l.tabs.iter().enumerate() { if inside(t, x, y) { return TAB + i as i32; } }
-    for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (SEARCH, &l.search), (VIEW, &l.view), (MORE, &l.more), (PLUS, &l.plus)] {
+    for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (NEW, &l.new), (SEARCH, &l.search), (VIEW, &l.view), (MORE, &l.more), (PLUS, &l.plus)] {
         if inside(r, x, y) { return k; }
     }
     for (i, r) in l.cmds.iter().enumerate() { if inside(r, x, y) { return CMD + i as i32; } }
     NONE
+}
+
+/// Screen point under the New button: where its drop-down opens.
+pub fn new_menu_anchor() -> Option<POINT> {
+    let (chrome, n) = ST.with_borrow(|st| (st.tab, st.tabs.len()));
+    if chrome.is_null() { return None; }
+    unsafe {
+        let mut wr: RECT = std::mem::zeroed();
+        let mut cr: RECT = std::mem::zeroed();
+        GetWindowRect(chrome, &mut wr);
+        GetClientRect(chrome, &mut cr);
+        let l = layout(cr.right, n);
+        (l.new.right > l.new.left).then(|| POINT { x: wr.left + l.new.left, y: wr.bottom + sc(2) })
+    }
 }
 
 /// Puts the address box inside the pill.
@@ -1010,6 +1054,18 @@ unsafe fn paint_chrome(hwnd: HWND) {
         text(dc, g, r, if enabled { pal().text } else { off() }, DT_CENTER);
     }
 
+    // New button with its drop-down chevron
+    if l.new.right > l.new.left {
+        glow(dc, NEW, l.new, pal().bg, pal().hover, sc(8), hot == NEW);
+        SelectObject(dc, f_glyph);
+        text(dc, "\u{E710}", rc(l.new.left + sc(10), l.new.top, l.new.left + sc(26), l.new.bottom), pal().text, DT_CENTER);
+        SelectObject(dc, f_txt);
+        text(dc, new_label(), rc(l.new.left + sc(30), l.new.top, l.new.right - sc(20), l.new.bottom), pal().text, DT_LEFT);
+        SelectObject(dc, f_small);
+        text(dc, "\u{E70D}", rc(l.new.right - sc(20), l.new.top, l.new.right - sc(6), l.new.bottom), pal().dim, DT_CENTER);
+        SelectObject(dc, f_glyph);
+    }
+
     for (i, r) in l.cmds.iter().enumerate() {
         glow(dc, CMD + i as i32, *r, pal().bg, pal().hover, sc(8), hot == CMD + i as i32);
         text(dc, CMD_GLYPHS[i], *r, pal().text, DT_CENTER);
@@ -1079,6 +1135,16 @@ pub unsafe fn paint_status(h: HWND) {
     let dc = BeginPaint(h, &mut ps);
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);
+    // the margin beside the list belongs to the window, not the list: right-clicking it opens the folder's menu
+    let (top, bottom) = (sc(CHROME_H), cr.bottom - sc(STATUS_H));
+    let edge = sc(LIST_EDGE);
+    if cr.right > edge && bottom > top {
+        let gutter = rc(cr.right - edge, top, cr.right, bottom);
+        let gb = CreateSolidBrush(pal().bg);
+        FillRect(dc, &gutter, gb);
+        DeleteObject(gb);
+        winrust_common::style::backdrop(dc, gutter, sc(100) as f32 / 100.0);
+    }
     let strip = rc(0, cr.bottom - sc(STATUS_H), cr.right, cr.bottom);
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &strip, bg);
@@ -1178,11 +1244,19 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             PRESS.set((k, now()));
             InvalidateRect(h, ptr::null(), 0);
             let (act, idx) = match k {
-                k if (CMD..CMD + 5).contains(&k) => (k as usize - CMD as usize + 10, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), PLUS => (3, 0),
+                k if (CMD..CMD + 5).contains(&k) => (k as usize - CMD as usize + 10, 0), NEW => (24, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), PLUS => (3, 0),
                 k if k >= CLOSE => (2, (k - CLOSE) as isize),
                 k => (if m == WM_MBUTTONDOWN { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it
             };
             PostMessageW(GetParent(h), WM_UI, act, idx);
+        }
+        WM_RBUTTONDOWN => return 0, // handled on the release; the painted chrome has no default menu
+        WM_RBUTTONUP => {
+            // unused toolbar space (not a button, a tab or the address pill): the current folder's own menu
+            let l = layout_now();
+            if y >= sc(40) && hit(&l, x, y) == NONE && !inside(&l.pill, x, y) {
+                PostMessageW(GetParent(h), WM_UI, 23, 0);
+            }
         }
         WM_COMMAND if (wp >> 16) == 0x0100 || (wp >> 16) == 0x0200 => {
             // edit got / lost focus: shown only while typing (the path parts otherwise), outline colour
@@ -1461,11 +1535,12 @@ pub unsafe fn layout_children(cw: i32, ch: i32) {
     let h = (ch - top - status).max(0);
     MoveWindow(chrome, 0, 0, cw, top, 1);
     MoveWindow(nav, 0, top, nw, h, 1);
+    let lw = (cw - nw - sc(LIST_EDGE)).max(0); // leave the narrow right-clickable margin beside the list
     if !main_list.is_null() {
-        MoveWindow(main_list, nw, top, cw - nw, h, 1);
+        MoveWindow(main_list, nw, top, lw, h, 1);
         fit_columns(main_list);
     }
-    if !glist.is_null() { MoveWindow(glist, nw, top, cw - nw, h, 1); }
+    if !glist.is_null() { MoveWindow(glist, nw, top, lw, h, 1); }
 }
 
 /// The pane's scroll offset after moving by `by` px: never past the first or the last item.
@@ -1832,5 +1907,30 @@ mod heading_tests {
             assert_eq!(heading_at(list, 10, folded[1].1.top + row / 2), Some(1));
             DestroyWindow(h);
         }
+    }
+}
+
+#[cfg(test)]
+mod new_button_tests {
+    use super::*;
+
+    #[test]
+    fn new_button_sits_between_reload_and_the_command_buttons() {
+        set_dpi(96);
+        ST.with_borrow_mut(|st| st.dir = PathBuf::from(r"C:\Users"));
+        let l = layout(sc(900), 1);
+        assert!(l.new.right > l.new.left, "the New button is shown in a folder");
+        assert!(l.new.left >= l.reload.right);
+        assert_eq!(l.cmds.len(), 5);
+        assert!(l.new.right <= l.cmds[0].left);
+        assert!(l.cmds.windows(2).all(|p| p[0].right <= p[1].left));
+        assert!(l.cmds[4].right <= l.pill.left);
+        assert!(l.pill.right - l.pill.left >= sc(120), "the address pill keeps a usable width");
+        let narrow = layout(sc(700), 1);
+        assert!(narrow.cmds.is_empty() && narrow.new.right > narrow.new.left);
+        assert!(narrow.pill.left >= narrow.new.right);
+        ST.with_borrow_mut(|st| st.dir = PathBuf::from(THIS_PC));
+        let pc = layout(sc(1000), 1);
+        assert_eq!((pc.new.left, pc.new.right), (0, 0), "no New button in This PC");
     }
 }
