@@ -23,7 +23,7 @@
 #![windows_subsystem = "windows"]
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf, THIS_PC, is_this_pc_address};
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::{GetCapture, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus}, Shell::*, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{ClientToScreen, GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::{GetCapture, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus}, Shell::*, WindowsAndMessaging::*}};
 
 mod handlers;
 use handlers::*;
@@ -119,7 +119,8 @@ const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 /// Whether the bin holds anything: 0 not known yet, 1 empty, 2 full. Asked off the UI thread (a big bin is slow to count).
 static BIN_FULL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 thread_local! { static BIN_SHOWN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
-struct Row { name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool, grp: i8 } // time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index; grp: date group 0..7
+const SIZE_UNKNOWN: u64 = u64::MAX; // a folder whose size the background walk has not found yet
+struct Row { name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool, grp: i8 } // size: SIZE_UNKNOWN = folder size not known yet; time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index; grp: date group 0..7
 
 /// Back / forward trail of visited folders (one for the whole window, not per tab).
 #[derive(Default)]
@@ -158,7 +159,8 @@ const WM_LABEL_FULL: u32 = WM_APP + 40; // rename box in the thumbnail view: lp 
 const WM_NET: u32 = WM_APP + 41; // network share login worker -> UI: wp = Box<(path, reached)> (#23)
 
 fn row(name: String, m: Option<&fs::Metadata>) -> Row {
-    Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false, grp: -1 }
+    let dir = m.is_some_and(|m| m.is_dir());
+    Row { name, dir, size: if dir && !desk() { SIZE_UNKNOWN } else { m.map_or(0, |m| m.len()) }, time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false, grp: -1 }
 }
 
 // ---------- grouping by date ("Group by date" in the folder's menu): Today, Yesterday, Earlier this week, ... ----------
@@ -188,6 +190,7 @@ const MENU_MORE: u32 = 0x9017;
 const MENU_WALLPAPER: u32 = 0x9018;
 const MENU_LOCATION: u32 = 0x9019;
 const MENU_OPEN_TAB: u32 = 0x901A;
+
 
 
 #[cfg(test)]
@@ -2299,7 +2302,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let old = ui::sc(96) as isize;
                 let dpi = (wp & 0xFFFF) as isize;
                 if dpi == 0 || dpi == old { return 0; }
-                let (list, main_list) = ST.with_borrow(|st| (st.list, st.main_list));
+                let list = ST.with_borrow(|st| st.list);
                 ui::set_dpi(dpi as u32);
                 if desk() {
                     // The desktop spans the virtual screen, independently of the suggested window rectangle.
@@ -2307,17 +2310,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     place_desk_list(list);
                     InvalidateRect(list, ptr::null(), 1);
                 } else {
-                    let widths = [0, 1, 2, 3].map(|i| put(main_list, LVM_GETCOLUMNWIDTH, i, 0));
-                    ui::restyle(h);
+                    ui::restyle(h); // re-measures the columns at the new DPI
                     let r = &*(lp as *const RECT);
                     SetWindowPos(h, ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                     let mut client = RECT::default();
                     GetClientRect(h, &mut client);
                     ui::layout_children(client.right, client.bottom);
-                    // Layout normally fills the Name column; across a DPI change, scale the user's actual widths instead.
-                    for (i, width) in widths.into_iter().enumerate() {
-                        put(main_list, LVM_SETCOLUMNWIDTH, i, (width * dpi + old / 2) / old);
-                    }
                 }
                 0
             }
@@ -2449,8 +2447,27 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_DIRSIZE => {
                 let (era, name, n) = *Box::from_raw(wp as *mut (u32, String, u64));
                 if era == GEN.load(Relaxed) {
-                    let (list, row) = ST.with_borrow_mut(|st| (st.list, st.rows.iter_mut().position(|r| r.dir && r.name == name).inspect(|&i| st.rows[i].size = n)));
+                    let (list, main, row, known) = ST.with_borrow_mut(|st| {
+                        let dir = st.dir.clone();
+                        let mut row = None;
+                        let mut time = None;
+                        for (i, r) in st.rows.iter_mut().enumerate() {
+                            if r.dir && r.name == name { r.size = n; row = Some(i); time = Some(r.time); break; }
+                        }
+                        if row.is_none() { // a folder of a collapsed date group is not in the list right now
+                            for r in st.hidden.iter_mut().flatten() {
+                                if r.dir && r.name == name { r.size = n; time = Some(r.time); break; }
+                            }
+                        }
+                        (st.list, st.main_list, row, time.map(|t| (dir.join(&name), t)))
+                    });
+                    if let Some((path, time)) = known { remember_size(&path, time, n); } // the next listing shows it at once
                     if let Some(i) = row { put(list, LVM_REDRAWITEMS, i, i as isize); }
+                    if !desk() && !ui::searching() {
+                        ui::folder_size_fits(main, n);
+                        // sorted by Size: sort again once the burst of sizes settles, with the same items selected
+                        if SORT_COL.load(Relaxed) == 3 { SetTimer(h, 12, 120, None); }
+                    }
                 }
                 0
             }
@@ -2500,6 +2517,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 desk::context_menu(h, ST.with_borrow(|st| st.list), lp);
                 0
             }
+            // the list margins belong to the window, not the list: right-clicking them opens the folder's own menu
+            WM_RBUTTONUP if !desk() => {
+                let mut at = POINT { x: lp as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                ClientToScreen(h, &mut at);
+                bg_menu(h, Some(at));
+                0
+            }
             WM_TIMER if !desk() && wp == 9 => {
                 KillTimer(h, 9);
                 jobs::clear_seek_cache();
@@ -2512,6 +2536,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             clipcue::WM_CLIPCUE => { clipcue::refresh(); 0 }
             WM_TIMER if wp == MOVE_TIMER => { finish_move(h); 0 }
             WM_TIMER if !desk() && wp == 11 => { refresh_if_changed(h); 0 }
+            WM_TIMER if !desk() && wp == 12 => {
+                KillTimer(h, 12);
+                // a name box was open: try again shortly
+                if SORT_COL.load(Relaxed) == 3 && !resort_by_size(ST.with_borrow(|st| st.list)) { SetTimer(h, 12, 300, None); }
+                0
+            }
             // waits out a drag or an open name box
             WM_TIMER if desk() && wp == 8 => {
                 if !desk::dragging() && put(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) == 0 {

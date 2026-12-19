@@ -2,6 +2,7 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+use std::sync::{Arc, atomic::{AtomicU64, AtomicUsize, Ordering::{AcqRel, Acquire}}};
 
 /// Server of a bare `\\server` (or `\\server\`) UNC path: no share part. Such a path lists the server's shares.
 pub(super) fn unc_server(p: &Path) -> Option<String> {
@@ -191,6 +192,8 @@ pub(super) fn search(h: HWND, q: &str) {
         st.rows = rows; st.list
     });
     list_view(list, false);
+    unsafe { ui::measure_columns(list, false) };
+
     put(list, LVM_DELETEALLITEMS, 0, 0);
     put(list, LVM_SETITEMCOUNT, n, 0);
 }
@@ -238,97 +241,201 @@ pub(super) fn reset_thumbs() {
     THUMB_ICONS.with_borrow_mut(|m| m.clear());
 }
 
-/// Walk in small batches. A fast SSD can otherwise drive hundreds of thousands
-/// of metadata operations just by pausing on Home. Share the budget across rows.
-fn tree_size(p: &Path, stale: impl Fn() -> bool, budget: &mut usize) -> Option<u64> {
+/// Wide `\\?\\` path for the file APIs (local drives): deep subfolders pass the MAX_PATH limit. Forward slashes
+/// become backslashes.
+fn wide_path(p: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
+    let mut out = Vec::new();
+    if matches!(p.components().next(), Some(std::path::Component::Prefix(k)) if matches!(k.kind(), std::path::Prefix::Disk(_))) {
+        out.extend(r"\\?\".encode_utf16());
+    }
+    out.extend(p.as_os_str().encode_wide().map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c }));
+    out
+}
+
+/// A folder a walk can enter: it exists and is not a reparse point (a junction, a cloud placeholder, a symlink).
+fn walkable(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
+
+/// What reading one directory gave: the bytes of its own files and the wide paths of its subfolders.
+enum Listed { Ok(u64, Vec<Vec<u16>>), Unreadable, Cancelled }
+
+/// Reads one directory (`dir`: wide path, no trailing separator). `budget` lets a walker yield to the other threads
+/// every 32 directories. `FIND_FIRST_EX_LARGE_FETCH` asks for a big read buffer: far fewer system calls on folders
+/// with many entries. None of the subfolders is a reparse point: those are skipped.
+fn scan_dir(dir: &[u16], budget: &mut usize, stale: &impl Fn() -> bool) -> Listed {
     use windows_sys::Win32::{Foundation::{HANDLE, INVALID_HANDLE_VALUE}, Storage::FileSystem::*};
     struct Search(HANDLE);
     impl Drop for Search {
         fn drop(&mut self) { unsafe { FindClose(self.0) }; }
     }
-    if stale() || fs::symlink_metadata(p).ok()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 { return None; }
-    // These are local, absolute paths. Use the extended form for deep subfolders.
     const SEP: u16 = b'\\' as u16;
     const DOT: u16 = b'.' as u16;
-    let mut root = Vec::new();
-    if matches!(p.components().next(), Some(std::path::Component::Prefix(k)) if matches!(k.kind(), std::path::Prefix::Disk(_))) {
-        root.extend(r"\\?\".encode_utf16());
+    if *budget == 0 {
+        std::thread::yield_now();
+        *budget = 32;
     }
-    root.extend(p.as_os_str().encode_wide().map(|c| if c == b'/' as u16 { SEP } else { c }));
-    let mut dirs = vec![root];
-    let mut n = 0u64;
+    *budget -= 1;
+    if stale() { return Listed::Cancelled; }
+    let mut pattern = Vec::with_capacity(dir.len() + 3);
+    pattern.extend_from_slice(dir);
+    pattern.extend([SEP, b'*' as u16, 0]);
     let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
-    while let Some(mut path) = dirs.pop() {
-        if *budget == 0 {
-            std::thread::yield_now();
-            *budget = 32;
-        }
-        *budget -= 1;
-        if stale() { return None; }
-        path.extend([SEP, b'*' as u16, 0]); // \*
-        let h = unsafe { FindFirstFileExW(path.as_ptr(), FindExInfoBasic, &mut data as *mut _ as _, FindExSearchNameMatch, std::ptr::null(), 0) };
-        if h == INVALID_HANDLE_VALUE { continue; }
-        let search = Search(h); // drop the search handle even on cancellation
-        path.truncate(path.len() - 2);
-        loop {
-            if stale() { return None; }
-            if data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-                if data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-                    n = n.saturating_add((u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow));
-                } else {
-                    let name = data.cFileName.split(|&c| c == 0).next()?;
-                    if name != [DOT] && name != [DOT, DOT] {
-                        let mut child = Vec::with_capacity(path.len() + name.len() + 3);
-                        child.extend_from_slice(&path);
-                        child.extend_from_slice(name);
-                        dirs.push(child);
-                    }
+    let h = unsafe { FindFirstFileExW(pattern.as_ptr(), FindExInfoBasic, &mut data as *mut _ as _, FindExSearchNameMatch, std::ptr::null(), FIND_FIRST_EX_LARGE_FETCH) };
+    if h == INVALID_HANDLE_VALUE { return if stale() { Listed::Cancelled } else { Listed::Unreadable }; }
+    let search = Search(h); // drop the search handle even on cancellation
+    let (mut bytes, mut subs) = (0u64, Vec::new());
+    loop {
+        if stale() { return Listed::Cancelled; }
+        let a = data.dwFileAttributes;
+        if a & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            if a & FILE_ATTRIBUTE_DIRECTORY == 0 {
+                bytes = bytes.saturating_add((u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow));
+            } else if let Some(name) = data.cFileName.split(|&c| c == 0).next() {
+                if name != [DOT] && name != [DOT, DOT] {
+                    let mut child = Vec::with_capacity(dir.len() + 1 + name.len());
+                    child.extend_from_slice(dir);
+                    child.push(SEP);
+                    child.extend_from_slice(name);
+                    subs.push(child);
                 }
             }
-            if unsafe { FindNextFileW(search.0, &mut data) } == 0 { break; }
         }
+        if unsafe { FindNextFileW(search.0, &mut data) } == 0 { break; }
     }
-    Some(n)
+    Listed::Ok(bytes, subs)
 }
 
-/// Fills the Size column of the folders in `dir` in the background, one folder at a time; a new listing stops it.
-/// shortcut: walks with read_dir (no MFT, no cache); a drive root or spinning HDD is skipped so navigating folders
-/// does not saturate mechanical disks with recursive seeks.
+/// One folder row being counted: bytes found so far and how many walkers are still busy with a part of it.
+struct Agg { era: u32, hw: usize, name: String, total: AtomicU64, remaining: AtomicUsize }
+
+/// The jobs of the folder-size walkers: one folder row to start, or a bundle of directories a busy walker handed over.
+enum Job { Root { era: u32, hw: usize, dir: Arc<PathBuf>, name: String }, Chunk { agg: Arc<Agg>, dirs: Vec<Vec<u16>> } }
+
+/// A walker with this many directories in hand hands half of them to a free walker: one huge folder (Windows, WinSxS,
+/// Program Files) is shared by all four, while a small folder finishes in one go.
+const SPILL: usize = 24;
+
+/// Folder sizes found this session, by folder path: (the folder's write time ticks when it was walked, its bytes).
+/// A tab or folder opened again shows the size at once; a folder whose write time moved is walked again.
+static SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u64)>>> = std::sync::OnceLock::new();
+
+fn sizes() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u64)>> {
+    SIZES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Fills in the folder sizes found earlier this session for the folder rows of `dir` (before they are sorted).
+pub(super) fn fill_known_sizes(dir: &Path, rows: &mut [Row]) {
+    let Ok(sizes) = sizes().lock() else { return };
+    if sizes.is_empty() { return; }
+    for r in rows.iter_mut().filter(|r| r.dir && !r.hdr && r.size == SIZE_UNKNOWN) {
+        if let Some(&(then, bytes)) = sizes.get(&dir.join(&r.name)) {
+            if then == r.time { r.size = bytes; }
+        }
+    }
+}
+
+/// Remembers a folder size that arrived from a walker, with the write time ticks the row was read with.
+pub(super) fn remember_size(path: &Path, time: u64, bytes: u64) {
+    if time == 0 { return; } // no time on the row: nothing to check a later listing against
+    if let Ok(mut sizes) = sizes().lock() { sizes.insert(path.to_path_buf(), (time, bytes)); }
+}
+
+/// Fills the Size column of the folders in `dir` in the background with four walkers; a new listing stops them.
+/// Shortcut: walks with FindFirstFileEx (no MFT, no cache); a spinning HDD is skipped so navigating folders does
+/// not saturate mechanical disks with recursive seeks. Drive roots (C:\, D:\) are walked like any other folder.
 pub(super) fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<String>) {
-    if desk() || dir.parent().is_none() || names.is_empty() || this_pc(&dir) || sh::is_portable(&dir)
+    if desk() || names.is_empty() || this_pc(&dir) || sh::is_portable(&dir)
         || dir.to_string_lossy().starts_with(r"\\") { return; }
-    static DIRSIZE_TX: std::sync::OnceLock<std::sync::mpsc::Sender<(u32, usize, PathBuf, Vec<String>)>> = std::sync::OnceLock::new();
+    type Tx = std::sync::mpsc::Sender<Job>;
+    static DIRSIZE_TX: std::sync::OnceLock<Tx> = std::sync::OnceLock::new();
     let tx = DIRSIZE_TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<(u32, usize, PathBuf, Vec<String>)>();
-        std::thread::spawn(move || {
-            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
-            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
-            for (era, hw, dir, names) in rx {
-                let stale = || GEN.load(Relaxed) != era;
-                if stale() { continue; }
-                // Probing the volume can block. Keep it off the UI thread.
-                if jobs::seek_penalty(&dir) { continue; }
-                let mut budget = 32;
-                for name in names {
-                    if stale() { break; }
-                    let Some(n) = tree_size(&dir.join(&name), stale, &mut budget) else { continue };
-                    if stale() { break; }
-                    let reply = Box::into_raw(Box::new((era, name, n)));
-                    if unsafe { PostMessageW(hw as HWND, WM_DIRSIZE, reply as usize, 0) } == 0 {
-                        unsafe { drop(Box::from_raw(reply)) };
-                        break;
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let rx = Arc::new(std::sync::Mutex::new(rx)); // the walkers take jobs from the one queue
+        for _ in 0..4 {
+            let (rx, tx) = (rx.clone(), tx.clone());
+            std::thread::spawn(move || {
+                use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+                loop {
+                    let next = match rx.lock() { Ok(g) => g.recv(), Err(_) => break };
+                    let Ok(job) = next else { break };
+                    let mut budget = 32;
+                    match job {
+                        Job::Root { era, hw, dir, name } => {
+                            if GEN.load(Relaxed) != era { continue; }
+                            // Probing the volume can block. Keep it off the UI thread.
+                            if jobs::seek_penalty(&dir) { continue; }
+                            let folder = dir.join(&name);
+                            if !walkable(&folder) { continue; } // gone, or a junction / cloud placeholder: no size
+                            // the folder's own files, then its subfolders go to `walk`
+                            let (bytes, subs) = match scan_dir(&wide_path(&folder), &mut budget, &|| GEN.load(Relaxed) != era) {
+                                Listed::Ok(bytes, subs) => (bytes, subs),
+                                _ => continue, // the folder itself cannot be opened, or the listing changed: no size
+                            };
+                            let agg = Arc::new(Agg { era, hw, name, total: AtomicU64::new(bytes), remaining: AtomicUsize::new(1) });
+                            walk(&tx, &agg, subs, &mut budget);
+                        }
+                        Job::Chunk { agg, dirs } => {
+                            if GEN.load(Relaxed) != agg.era { continue; } // a new listing: this part is dropped
+                            walk(&tx, &agg, dirs, &mut budget);
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
         tx
     });
-    let _ = tx.send((GEN.load(Relaxed), h as usize, dir, names));
+    let dir = Arc::new(dir);
+    let era = GEN.load(Relaxed);
+    for name in names { let _ = tx.send(Job::Root { era, hw: h as usize, dir: dir.clone(), name }); }
+}
+
+/// Walks the directories in `dirs` depth-first: adds their file bytes to `agg` and puts each subfolder on the stack.
+/// With a full stack half of it goes to the shared queue as a `Chunk` for another walker. Out of work, the walker
+/// reports to `finish`; a changed listing drops the walk without a report.
+fn walk(tx: &std::sync::mpsc::Sender<Job>, agg: &Arc<Agg>, mut dirs: Vec<Vec<u16>>, budget: &mut usize) {
+    let stale = || GEN.load(Relaxed) != agg.era;
+    let mut bytes = 0u64;
+    while let Some(dir) = dirs.pop() {
+        match scan_dir(&dir, budget, &stale) {
+            Listed::Cancelled => return,
+            Listed::Unreadable => {} // an unreadable subfolder adds nothing
+            Listed::Ok(n, subs) => {
+                bytes = bytes.saturating_add(n);
+                dirs.extend(subs);
+                if dirs.len() >= SPILL {
+                    let chunk: Vec<Vec<u16>> = dirs.drain(dirs.len() / 2..).collect();
+                    agg.remaining.fetch_add(1, Relaxed);
+                    if tx.send(Job::Chunk { agg: agg.clone(), dirs: chunk }).is_err() { agg.remaining.fetch_sub(1, Relaxed); }
+                }
+            }
+        }
+    }
+    if stale() { return; }
+    agg.total.fetch_add(bytes, Relaxed);
+    finish(agg);
+}
+
+/// A walker is done with a part of `agg`'s folder: the last one posts the total (unless the listing changed).
+fn finish(agg: &Agg) {
+    if agg.remaining.fetch_sub(1, AcqRel) == 1 && GEN.load(Relaxed) == agg.era {
+        post_size(agg.era, agg.hw, &agg.name, agg.total.load(Acquire));
+    }
+}
+
+/// Hands a folder size to the UI thread (`WM_DIRSIZE`); the window frees the box. If the window is gone, free it here.
+fn post_size(era: u32, hw: usize, name: &str, bytes: u64) {
+    let reply = Box::into_raw(Box::new((era, name.to_string(), bytes)));
+    if unsafe { PostMessageW(hw as HWND, WM_DIRSIZE, reply as usize, 0) } == 0 {
+        unsafe { drop(Box::from_raw(reply)) };
+    }
 }
 
 #[test]
-fn folder_sizes_yield_between_batches_and_drop_cancelled_totals() {
+fn folder_sizes_walk_yields_between_directories_and_drops_cancelled_walks() {
     let root = env::temp_dir().join(format!("rx-totals-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let nested = root.join("音楽".repeat(100));
@@ -336,17 +443,18 @@ fn folder_sizes_yield_between_batches_and_drop_cancelled_totals() {
     fs::write(root.join("a"), b"abc").unwrap();
     fs::write(nested.join("b"), b"de").unwrap();
     let mut budget = 1;
-    let total = tree_size(&root, || false, &mut budget);
-    let remaining = budget;
+    let Listed::Ok(bytes, subs) = scan_dir(&wide_path(&root), &mut budget, &|| false) else { panic!("root not listed") };
+    assert_eq!((bytes, subs.len(), budget), (3, 1, 0)); // the budget ran out on the first directory
+    let Listed::Ok(bytes, subs) = scan_dir(&subs[0], &mut budget, &|| false) else { panic!("subfolder not listed") };
+    assert_eq!((bytes, subs.len(), budget), (2, 0, 31)); // the walk yielded to the other threads, 31 directories left to go
     let calls = std::cell::Cell::new(0);
-    let cancelled = tree_size(&root, || calls.replace(calls.get() + 1) > 2, &mut budget);
+    let cancelled = scan_dir(&wide_path(&root), &mut budget, &|| calls.replace(calls.get() + 1) > 2);
+    assert!(matches!(cancelled, Listed::Cancelled));
+    assert!(matches!(scan_dir(&wide_path(&root.join("gone")), &mut budget, &|| false), Listed::Unreadable));
     fs::remove_file(nested.join("b")).unwrap();
     fs::remove_file(root.join("a")).unwrap();
     fs::remove_dir(nested).unwrap();
     fs::remove_dir(root).unwrap();
-    assert_eq!(total, Some(5));
-    assert_eq!(remaining, 31);
-    assert_eq!(cancelled, None);
 }
 
 #[cfg(test)]

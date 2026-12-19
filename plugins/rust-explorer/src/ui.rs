@@ -18,6 +18,8 @@ pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 
 pub const CHROME_H: i32 = 88;
 pub const STATUS_H: i32 = 26;
+const LIST_MARGIN: i32 = 14; // before Name and after Size, inside the scrollbar
+
 pub const WM_UI: u32 = WM_APP + 4; // chrome -> window: wp = action (see Hit), lp = tab index
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 
@@ -180,6 +182,7 @@ pub unsafe fn restyle(h: HWND) {
     if list.is_null() { EnumChildWindows(h, Some(each), 0); } // Recycle Bin owns its controls
     else {
         style_browser_list(list, edit);
+        measure_columns(list, false);
         if !glist.is_null() {
             style_browser_list(glist, edit);
             // a new style or DPI changes the row height (and the border's colour): re-fit the date group boxes
@@ -206,7 +209,56 @@ pub fn style_list(list: HWND) {
 pub fn style_browser_list(list: HWND, edit: HWND) {
     let (body, _) = list_fonts();
     style_list_with_font(list, body);
-    unsafe { SendMessageW(edit, WM_SETFONT, body as usize, 1); }
+    unsafe {
+        SendMessageW(edit, WM_SETFONT, body as usize, 1);
+        let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+        if !hdr.is_null() { SetWindowSubclass(hdr, Some(hdr_sub), 2, 0); } // divider drags go through `resize_column`
+    }
+}
+
+/// The column dividers are dragged here, not by the header itself: the header's own drag draws a tracking line and
+/// sets the widths too, which ghosts on fast moves. The header's own hit test (HDM_HITTEST) says what is a divider,
+/// so no press on a divider, however close to it, falls through to the header; a drag moves the divider right of
+/// column `k` through `resize_column`; the right edge of the last column does not move, so the columns always fill
+/// the list.
+unsafe extern "system" fn hdr_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    match m {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let mut ht: HDHITTESTINFO = std::mem::zeroed();
+            ht.pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+            SendMessageW(h, HDM_HITTEST, 0, &mut ht as *mut _ as isize);
+            if ht.flags & HHT_ONDIVIDER != 0 {
+                let list = GetParent(h);
+                let k = ht.iItem;
+                if m == WM_LBUTTONDOWN && (0..3).contains(&k) && columns_resizable(list) {
+                    let kleft: i32 = (0..k).map(|j| SendMessageW(list, LVM_GETCOLUMNWIDTH, j as usize, 0) as i32).sum();
+                    COLDIM.set(Some((k as usize, kleft)));
+                    SetCapture(h);
+                }
+                return 0; // a divider: the header itself must not start a drag
+            }
+        }
+        WM_MOUSEMOVE => {
+            if let Some((k, kleft)) = COLDIM.get() {
+                resize_column(GetParent(h), k, (lp & 0xFFFF) as i16 as i32 - kleft);
+                SetCursor(LoadCursorW(ptr::null_mut(), IDC_SIZEWE));
+                return 0;
+            }
+        }
+        WM_LBUTTONUP => {
+            if COLDIM.replace(None).is_some() {
+                ReleaseCapture();
+                return 0;
+            }
+        }
+        WM_CAPTURECHANGED => { COLDIM.set(None); }
+        WM_SETCURSOR if COLDIM.get().is_some() => {
+            SetCursor(LoadCursorW(ptr::null_mut(), IDC_SIZEWE));
+            return 1;
+        }
+        _ => {}
+    }
+    DefSubclassProc(h, m, wp, lp)
 }
 
 fn style_list_with_font(list: HWND, body: isize) {
@@ -504,8 +556,19 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     match cd.nmcd.dwDrawStage {
         CDDS_PREPAINT => (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize,
         CDDS_POSTPAINT => {
+            let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+            let mut hr: RECT = std::mem::zeroed();
+            let mut top = 0;
+            if !hdr.is_null() { GetClientRect(hdr, &mut hr); top = hr.bottom; }
             let n = SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
             clear_below_rows(list, dc, cr, n);
+            // The Explorer list theme draws column lines in the body, but the rows painted above cover them. Draw the
+            // dividers over the whole body so they pass over the rows too, aligned with the header separators.
+            let mut x = 0;
+            for k in 0..4 {
+                x += SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32;
+                if x > 1 && x <= cr.right { fill(dc, rc(x - 1, top, x, cr.bottom), pal().line, 0); }
+            }
             if n == 0 {
                 // an empty folder says so instead of showing a blank list
                 let (f_big, f_txt) = (font(40, 400, winrust_common::style::icon_face()) as HFONT, font(14, 400, ui_face()) as HFONT);
@@ -538,6 +601,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let clip = if hdr || !clipcue::any() { clipcue::NONE } else { clipcue::state(&ST.with_borrow(|st| st.dir.join(&name))) };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
+            let right = columns_right(cr.right);
             let row_r = rc(0, r.top, cr.right, r.bottom);
             let b = CreateSolidBrush(listbg());
             FillRect(dc, &row_r, b);
@@ -545,13 +609,13 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             if hdr {
                 // a date heading: a chevron (folded / unfolded) and its name in the accent colour, never highlighted
                 let folded = ST.with_borrow(|st| (st.collapsed >> (grp.clamp(0, 7) as u8)) & 1 != 0);
-                draw_group_heading(dc, rc(r.left, r.top, cr.right, r.bottom), &name[1..], folded, ROWHOT.get() == i as isize);
+                draw_group_heading(dc, rc(r.left, r.top, right, r.bottom), &name[1..], folded, ROWHOT.get() == i as isize);
                 return CDRF_SKIPDEFAULT as isize;
             }
             let sel = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32 & (LVIS_SELECTED | LVIS_DROPHILITED) != 0; // or a drag is over it
             let hot = ROWHOT.get() == i as isize;
             let focus = GetFocus() == list;
-            let pill = rc(sc(6), r.top + sc(2), cr.right - sc(6), r.bottom - sc(2));
+            let pill = rc(sc(6), r.top + sc(2), right - sc(6), r.bottom - sc(2));
             let bg = match (sel, focus) {
                 (true, true) => mix(listbg(), pal().accent, if hot { 0.26 } else { 0.20 }),
                 (true, false) => mix(listbg(), pal().text, 0.10),
@@ -593,9 +657,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             text(dc, &details, rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
             let kind = if drives { drive_text(&name, 2) } else if hit_of_search { p.parent().map_or(String::new(), |d| d.to_string_lossy().into_owned()) } else { type_text(&name, is_dir) };
             text(dc, &kind, rc(x[2] + sc(10), r.top, x[3] - sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
-            if drives || !is_dir {
+            if drives || size != SIZE_UNKNOWN { // folders show their size once the background walk has found it
                 let capacity = if drives { drive_text(&name, 3) } else { size_text(size) };
-                text(dc, &capacity, rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT);
+                text(dc, &capacity, rc(x[3] + sc(10), r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_LEFT);
             }
             SelectObject(dc, of);
             CDRF_SKIPDEFAULT as isize
@@ -682,7 +746,7 @@ unsafe fn icon_heading_bands(list: HWND) -> Vec<(usize, RECT, bool)> {
     }
     if header_h <= 0 { header_h = sc(26); }
     HDR_H.set(header_h);
-    heading_rows(found, cr.right, cr.bottom, sc(ROW_H))
+    heading_rows(found, columns_right(cr.right), cr.bottom, sc(ROW_H))
 }
 
 /// Builds the heading rows from the groups' boxes: `found` holds (bucket, group top, folded, band bottom) in any order.
@@ -756,41 +820,232 @@ unsafe fn draw_dimmed(himl: isize, icon: i32, dc: HDC, x: i32, y: i32, w: i32, h
     DeleteDC(mdc);
 }
 
-/// Name column takes what the other three leave, so the list never needs a horizontal scrollbar.
+thread_local! {
+    static COL_W: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // current widths of Date modified, Type, Size (0: not measured yet)
+    static COL_MIN: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // their smallest widths: the header and the widest value must fit
+    static COLDIM: Cell<Option<(usize, i32)>> = const { Cell::new(None) }; // divider drag: column and its left edge
+}
+
+/// Splits `total` px across three columns in proportion to `base`; the parts sum to `total` exactly.
+fn share(base: [i32; 3], total: i32) -> [i32; 3] {
+    let sum: i32 = base.iter().sum();
+    if sum <= 0 || total <= 0 { return [0; 3]; }
+    let mut out = base.map(|b| b * total / sum);
+    let mut left = total - out.iter().sum::<i32>();
+    for k in 0..3 {
+        if left <= 0 { break; }
+        out[k] += 1;
+        left -= 1;
+    }
+    out
+}
+
+/// Column widths for a list `avail` px wide (`want` is never below `min`): Name keeps at least `min_name` while the
+/// list has that much room and takes what the other three leave; the other three keep their current widths while
+/// there is room, else shrink together toward their minimums (the header and widest value they must show), and
+/// below that share what room is left. Rounding is settled so the four widths always sum to `avail`: the list
+/// never gets a horizontal scrollbar.
+fn column_widths(avail: i32, want: [i32; 3], min: [i32; 3], min_name: i32) -> [i32; 4] {
+    let avail = avail.max(0);
+    let sum: i32 = want.iter().sum();
+    let (name, room) = if avail - sum >= min_name {
+        (avail - sum, sum)
+    } else if avail >= min_name {
+        (min_name, avail - min_name)
+    } else {
+        (avail, 0)
+    };
+    let floor: i32 = min.iter().sum();
+    let rest = if room >= sum {
+        want
+    } else if room >= floor {
+        let spare = sum - floor;
+        let take = room - floor;
+        let mut r = [0i32; 3];
+        for k in 0..3 {
+            r[k] = min[k] + ((want[k] - min[k]) * take + spare / 2) / spare;
+        }
+        // rounding can leave the three a pixel over (or under) their room: move that pixel to a column with room
+        let mut diff = room - r.iter().sum::<i32>();
+        while diff != 0 {
+            let step = diff.signum();
+            let Some(k) = (0..3).find(|&k| if step > 0 { r[k] < want[k] } else { r[k] > min[k] }) else { break };
+            r[k] += step;
+            diff -= step;
+        }
+        r
+    } else {
+        share(min, room)
+    };
+    [name, rest[0], rest[1], rest[2]]
+}
+
+/// Name column takes what the other three leave, so the list never needs a horizontal scrollbar (Recycle Bin).
 pub unsafe fn fit_columns(list: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
-    fit_columns_w(list, cr.right, sc(80));
-}
-
-unsafe fn fit_columns_w(list: HWND, client_w: i32, min_name_w: i32) {
     let rest: i32 = (1..4).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).sum();
-    let was = COL_ADJUST.replace(true); // our own fit: not a user drag, the header guard lets it through
-    SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, (client_w - rest).max(min_name_w) as isize);
-    COL_ADJUST.set(was);
+    SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, (cr.right - rest).max(sc(200)) as isize);
 }
 
-thread_local! { static COL_ADJUST: Cell<bool> = const { Cell::new(false) }; }
+/// The list's client width already excludes the scrollbar. Leave the margin between it and the last divider.
+fn columns_right(client_width: i32) -> i32 { (client_width - sc(LIST_MARGIN)).max(0) }
 
-/// Clamps a manually dragged column width so it never shrinks below `min_w` and never pushes columns past `client_w`.
-fn clamp_col_drag(idx: usize, widths: &[i32], wanted: i32, client_w: i32, min_w: i32) -> i32 {
-    let cur = widths[idx];
-    if wanted <= cur { return wanted.max(min_w); }
-    let others: i32 = widths.iter().enumerate().filter(|&(k, _)| k != idx).map(|(_, w)| *w).sum();
-    wanted.min((client_w - others).max(cur))
-}
-
-/// A header divider drag (or double-click): keeps all columns inside the list frame without shifting other columns.
-unsafe fn header_width_guard(list: HWND, idx: i32, item: &mut HDITEMW) {
-    let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
-    let n = SendMessageW(hdr, HDM_GETITEMCOUNT, 0, 0).max(0) as usize;
-    let Ok(idx) = usize::try_from(idx) else { return };
-    if idx >= n { return; }
+/// Fits the browser list's columns to its width: Name takes what the other three leave; the other three never get
+/// narrower than the header and widest value they must show, and the user can make them wider by dragging.
+pub unsafe fn fit_browser_columns(list: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
-    let widths: Vec<i32> = (0..n).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).collect();
-    let min_w = if idx == 0 { sc(80) } else { sc(40) };
-    item.cxy = clamp_col_drag(idx, &widths, item.cxy, cr.right, min_w);
+    if cr.right > 0 { fit_browser_columns_w(list, cr.right); }
+}
+
+unsafe fn fit_browser_columns_w(list: HWND, client_width: i32) {
+    if client_width <= 0 { return; } // not sized yet: the columns wait for the first WM_SIZE
+    let (mut want, mut min) = (COL_W.with(|c| c.get()), COL_MIN.with(|c| c.get()));
+    if want == [0; 3] {
+        want = [1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
+        min = want;
+    }
+    let widths = column_widths(columns_right(client_width), want, min, sc(200));
+    let cur: [i32; 4] = [0, 1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
+    if widths == cur { return; }
+    // all changed widths at once, then one complete repaint: a drag or a folder-size arrival never paints a column
+    // beside an old layout or leaves an old divider line behind (that looked like ghosting on fast moves)
+    SendMessageW(list, WM_SETREDRAW, 0, 0);
+    for k in 0..4 {
+        if widths[k] != cur[k] { SendMessageW(list, LVM_SETCOLUMNWIDTH, k, widths[k] as isize); }
+    }
+    SendMessageW(list, WM_SETREDRAW, 1, 0);
+    let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+    if !hdr.is_null() { InvalidateRect(hdr, ptr::null(), 0); }
+    InvalidateRect(list, ptr::null(), 0);
+}
+
+/// Column widths after the user drags the divider right of column `k` to `target` px. A column never goes below
+/// its minimum; a growing column takes the room from the columns to its right, which stop at their minimums (the
+/// divider stops there); a shrinking column gives the freed room to the column right of the divider. The four
+/// widths keep summing to the list width. None = nothing changes.
+fn resized(cur: [i32; 4], mins: [i32; 4], k: usize, target: i32) -> Option<[i32; 4]> {
+    if k >= 3 { return None; }
+    let old = cur[k];
+    let new = target.max(mins[k]);
+    if new == old { return None; }
+    let mut next = cur;
+    if new > old {
+        let (mut need, mut taken) = (new - old, 0);
+        for j in k + 1..4 {
+            let t = need.min(next[j] - mins[j]);
+            next[j] -= t;
+            need -= t;
+            taken += t;
+        }
+        if taken == 0 { return None; } // everything to the right is at its minimum
+        next[k] += taken;
+    } else {
+        next[k] = new;
+        next[k + 1] += old - new;
+    }
+    Some(next)
+}
+
+/// The list is wide enough for every column minimum, so the user can resize the columns.
+unsafe fn columns_resizable(list: HWND) -> bool {
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(list, &mut cr);
+    let min = COL_MIN.with(|c| c.get());
+    min != [0; 3] && columns_right(cr.right) >= sc(200) + min.iter().sum::<i32>()
+}
+
+/// Applies a divider drag on the list: column `k` goes to `target` px within the limits (see `resized`).
+pub unsafe fn resize_column(list: HWND, k: usize, target: i32) {
+    if k > 2 || !columns_resizable(list) { return; }
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(list, &mut cr);
+    let min_name = sc(200);
+    let (want, min) = (COL_W.with(|c| c.get()), COL_MIN.with(|c| c.get()));
+    let cur = column_widths(columns_right(cr.right), want, min, min_name);
+    let mins = [min_name, min[0], min[1], min[2]];
+    if let Some(next) = resized(cur, mins, k, target) {
+        COL_W.set([next[1], next[2], next[3]]);
+        fit_browser_columns(list);
+    }
+}
+
+/// Measures the header and the widest value of the Date modified, Type and Size columns: those widths are each
+/// column's minimum, so a column never shrinks below the text it shows. With `keep` the widths the user dragged
+/// stay (a sort, or a reload of the same folder); without it they fit the content again (another folder, another
+/// style). Call after a load, a search, a sort, or a style / DPI change.
+pub unsafe fn measure_columns(list: HWND, keep: bool) {
+    let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+    if hdr.is_null() { return; }
+    let dc = GetDC(list);
+    let (f_reg, f_bold) = (list_fonts().1 as HFONT, font(13, 600, ui_face()) as HFONT); // the detail font is cached
+    let search = searching();
+    let drives = ST.with_borrow(|st| this_pc(&st.dir)) && !search;
+    let sorted = if drives { 4 } else { SORT_COL.load(Relaxed).min(3) }; // This PC draws no sort arrow
+    let mut min = [0i32; 3];
+    for (k, m) in min.iter_mut().enumerate() {
+        let i = k + 1;
+        let mut buf = [0u16; 128];
+        let mut it: HDITEMW = std::mem::zeroed();
+        it.mask = HDI_TEXT;
+        it.pszText = buf.as_mut_ptr();
+        it.cchTextMax = 128;
+        SendMessageW(hdr, HDM_GETITEMW, i, &mut it as *mut _ as isize);
+        let mut label = wstr(buf.as_ptr());
+        if sorted == i { label.push_str(if SORT_ASC.load(Relaxed) { "  \u{2191}" } else { "  \u{2193}" }); }
+        let old = SelectObject(dc, if sorted == i { f_bold } else { f_reg } as HGDIOBJ);
+        *m = label_width(dc, &label) + sc(22);
+        SelectObject(dc, old);
+    }
+    let old = SelectObject(dc, f_reg as HGDIOBJ);
+    let mut fit = |k: usize, s: &str, pad: i32| {
+        let width = label_width(dc, s) + sc(pad);
+        min[k] = min[k].max(width.min(sc(280)));
+    };
+    ST.with_borrow(|st| {
+        for r in st.rows.iter().filter(|r| !r.hdr).take(2000) {
+            if drives {
+                fit(0, &drive_text(&r.name, 1), 18);
+                fit(1, &drive_text(&r.name, 2), 18);
+                fit(2, &drive_text(&r.name, 3), 24);
+            } else {
+                fit(0, &friendly_date(r.time), 18);
+                let kind = if search && Path::new(&r.name).is_absolute() {
+                    Path::new(&r.name).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned())
+                } else { type_text(&r.name, r.dir) };
+                fit(1, &kind, 18);
+                if r.size != SIZE_UNKNOWN { fit(2, &size_text(r.size), 24); }
+            }
+        }
+    });
+    SelectObject(dc, old);
+    ReleaseDC(list, dc);
+    DeleteObject(f_bold as HGDIOBJ);
+    let prev = COL_W.with(|c| c.get());
+    COL_MIN.set(min);
+    COL_W.set(if keep { [prev[0].max(min[0]), prev[1].max(min[1]), prev[2].max(min[2])] } else { min });
+    fit_browser_columns(list);
+}
+
+/// A folder size arrived from the background walk: widen the Size column (and its minimum) when the new value
+/// needs more room than any value before it, so folder sizes are never cut off.
+pub unsafe fn folder_size_fits(list: HWND, size: u64) {
+    if list.is_null() || COL_MIN.with(|c| c.get()) == [0; 3] { return; }
+    let dc = GetDC(list);
+    let f = list_fonts().1 as HFONT; // the cached detail font: one of these arrives per folder
+    let old = SelectObject(dc, f as HGDIOBJ);
+    let width = (label_width(dc, &size_text(size)) + sc(24)).min(sc(280));
+    SelectObject(dc, old);
+    ReleaseDC(list, dc);
+    let mut min = COL_MIN.with(|c| c.get());
+    if width <= min[2] { return; }
+    min[2] = width;
+    let mut want = COL_W.with(|c| c.get());
+    want[2] = want[2].max(width);
+    COL_MIN.set(min);
+    COL_W.set(want);
+    fit_browser_columns(list);
 }
 
 /// This PC shows free and total space where a folder shows date and size.
@@ -823,6 +1078,20 @@ unsafe fn redraw_row(list: HWND, i: isize) {
 /// Column header, drawn by hand: bar colour, white / dim title, a sort arrow on the sorted column. The header reports its
 /// custom draw to its parent, the list, so the hook sits on the list.
 unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if matches!(m, LVM_SETITEMCOUNT | WM_NCHITTEST) && ST.with(|c| c.try_borrow().is_ok_and(|s| s.main_list == h || s.glist == h)) {
+        let result = DefSubclassProc(h, m, wp, lp);
+        if m == LVM_SETITEMCOUNT {
+            if SendMessageW(h, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize { fit_browser_columns(h); } // the new row count may have added or removed the scrollbar
+        } else if result == HTCLIENT as isize {
+            // Pass the right margin through to the folder menu on the window, in details and both icon views.
+            let mut pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+            ScreenToClient(h, &mut pt);
+            let mut cr: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut cr);
+            if pt.x >= columns_right(cr.right) { return HTTRANSPARENT as isize; }
+        }
+        return result;
+    }
     if m == WM_ERASEBKGND && NAV_DRAG.get().is_some() {
         return 1; // LVS_EX_DOUBLEBUFFER paints the full background; skipping erase eliminates resize flicker
     }
@@ -875,18 +1144,6 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
         InvalidateRect(h, ptr::null(), 0); // the selection is accent-coloured only while the list has the focus
     }
     if m == WM_NOTIFY {
-        let code = (*(lp as *const NMHDR)).code;
-        if (code == HDN_ITEMCHANGINGW || code == HDN_ITEMCHANGINGA)
-            && (*(lp as *const NMHDR)).hwndFrom == SendMessageW(h, LVM_GETHEADER, 0, 0) as HWND
-            && !COL_ADJUST.get()
-        {
-            let nh = &*(lp as *const NMHEADERW);
-            if !nh.pitem.is_null() && (*nh.pitem).mask & HDI_WIDTH != 0 {
-                header_width_guard(h, nh.iItem, &mut *nh.pitem);
-            }
-        }
-    }
-    if m == WM_NOTIFY {
         let nm = &*(lp as *const NMCUSTOMDRAW);
         let hdr = SendMessageW(h, LVM_GETHEADER, 0, 0) as HWND;
         if nm.hdr.hwndFrom == hdr && nm.hdr.code == NM_CUSTOMDRAW {
@@ -915,8 +1172,7 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
                     let f = font(13, if sorted { 600 } else { 400 }, ui_face()) as HFONT;
                     let of = SelectObject(dc, f);
                     SetBkMode(dc, TRANSPARENT as i32);
-                    let align = if i == 3 { DT_RIGHT } else { DT_LEFT }; // the size column is right-aligned like its numbers
-                    text(dc, &format!("{}{arrow}", wstr(buf.as_ptr())), rc(r.left + sc(10), r.top, r.right - sc(12), r.bottom), if sorted { pal().text } else { pal().dim }, align);
+                    text(dc, &format!("{}{arrow}", wstr(buf.as_ptr())), rc(r.left + sc(10), r.top, r.right - sc(12), r.bottom), if sorted { pal().text } else { pal().dim }, DT_LEFT);
                     SelectObject(dc, of);
                     DeleteObject(f);
                     CDRF_SKIPDEFAULT as isize
@@ -1218,6 +1474,31 @@ pub unsafe fn paint_status(h: HWND) {
     let dc = BeginPaint(h, &mut ps);
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);
+    // The window paints the left margin. The list and its header paint the right one, before the scrollbar.
+    let (top, bottom) = (sc(CHROME_H), cr.bottom - sc(STATUS_H));
+    let nav = NAVWND.get() as HWND;
+    let mut nw = if cr.right > sc(760) { sc(clamp_nav_w(nav_w_vis().round() as i32, cr.right, SCALE.get())) } else { 0 };
+    if !nav.is_null() {
+        let mut nr: RECT = std::mem::zeroed();
+        if GetWindowRect(nav, &mut nr) != 0 {
+            let mut p = POINT { x: nr.left, y: 0 };
+            ScreenToClient(h, &mut p);
+            nw = p.x.max(0);
+        }
+    }
+    if bottom > top {
+        let right = nw + sc(LIST_MARGIN);
+        fill(dc, rc(nw, top, right, bottom), listbg(), 0);
+        let list = ST.with(|c| c.try_borrow().ok().map_or(ptr::null_mut(), |s| s.list));
+        let hdr: HWND = if list.is_null() { ptr::null_mut() } else { SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND };
+        let mut hr: RECT = std::mem::zeroed();
+        if !hdr.is_null() && IsWindowVisible(hdr) != 0 && GetClientRect(hdr, &mut hr) != 0 && hr.bottom > 0 {
+            let hg = rc(nw, top, right, (top + hr.bottom).min(bottom));
+            fill(dc, hg, pal().bg, 0);
+            winrust_common::style::backdrop(dc, hg, sc(100) as f32 / 100.0);
+        }
+    }
+
     let strip = rc(0, cr.bottom - sc(STATUS_H), cr.right, cr.bottom);
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &strip, bg);
@@ -1233,7 +1514,7 @@ pub unsafe fn paint_status(h: HWND) {
                 let Some(r) = usize::try_from(i).ok().and_then(|i| s.rows.get(i)) else { break };
                 if r.hdr { continue; }
                 n += 1;
-                if !r.dir { bytes += r.size; }
+                if r.size != SIZE_UNKNOWN { bytes += r.size; } // folders count once their size is known
             }
             let total = s.rows.iter().filter(|r| !r.hdr).count() + s.hidden.iter().map(Vec::len).sum::<usize>();
             (total, n, bytes, this_pc(&s.dir) && !searching())
@@ -1834,11 +2115,12 @@ unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     }
     let mut nw = if cw > sc(760) { sc(clamp_nav_w(nav_w_vis().round() as i32, cw, SCALE.get())) } else { 0 };
     if nw > 0 && !main_list.is_null() {
-        let max_nw = (cw - rest - nc_w - sc(80)).max(sc(NAV_MIN_W));
+        let max_nw = (cw - rest - nc_w - sc(80) - sc(LIST_MARGIN)).max(sc(NAV_MIN_W));
         nw = nw.min(max_nw);
     }
     let h = (ch - top - status).max(0);
-    let new_list_w = (cw - nw).max(0);
+    let lx = nw + sc(LIST_MARGIN);
+    let new_list_w = (cw - lx).max(0);
     let new_client_w = (new_list_w - nc_w).max(0);
     let live = NAV_DRAG.get().is_some() || NAV_ANIM_ON.get();
     if live && NAV_LAST_NW.replace(nw) == nw {
@@ -1850,25 +2132,25 @@ unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     // columns jumped by the move) and LVM_SETCOLUMNWIDTH scrolled them back. Freeze the list, move it without copying its
     // bits, fix the column, then paint it once.
     if live && !active_list.is_null() { SendMessageW(active_list, WM_SETREDRAW, 0, 0); }
-    if !main_list.is_null() && new_client_w < old_client_w { fit_columns_w(main_list, new_client_w, sc(80)); }
+    if !main_list.is_null() && new_client_w < old_client_w { fit_browser_columns_w(main_list, new_client_w); }
     let list_flags = SWP_NOZORDER | SWP_NOACTIVATE | if live { SWP_NOCOPYBITS } else { 0 };
     let count = 1 + (!main_list.is_null() as i32) + (!glist.is_null() as i32);
     let mut hdwp = BeginDeferWindowPos(count);
     if !hdwp.is_null() {
         hdwp = DeferWindowPos(hdwp, nav, ptr::null_mut(), 0, top, nw, h, SWP_NOZORDER | SWP_NOACTIVATE);
         if !hdwp.is_null() && !main_list.is_null() {
-            hdwp = DeferWindowPos(hdwp, main_list, ptr::null_mut(), nw, top, new_list_w, h, list_flags);
+            hdwp = DeferWindowPos(hdwp, main_list, ptr::null_mut(), lx, top, new_list_w, h, list_flags);
         }
         if !hdwp.is_null() && !glist.is_null() {
-            hdwp = DeferWindowPos(hdwp, glist, ptr::null_mut(), nw, top, new_list_w, h, list_flags);
+            hdwp = DeferWindowPos(hdwp, glist, ptr::null_mut(), lx, top, new_list_w, h, list_flags);
         }
         if !hdwp.is_null() { EndDeferWindowPos(hdwp); }
     } else {
         MoveWindow(nav, 0, top, nw, h, 1);
-        if !main_list.is_null() { MoveWindow(main_list, nw, top, new_list_w, h, 1); }
-        if !glist.is_null() { MoveWindow(glist, nw, top, new_list_w, h, 1); }
+        if !main_list.is_null() { MoveWindow(main_list, lx, top, new_list_w, h, 1); }
+        if !glist.is_null() { MoveWindow(glist, lx, top, new_list_w, h, 1); }
     }
-    if !main_list.is_null() && new_client_w >= old_client_w { fit_columns_w(main_list, new_client_w, sc(80)); }
+    if !main_list.is_null() && new_client_w >= old_client_w { fit_browser_columns_w(main_list, new_client_w); }
     if live {
         if !active_list.is_null() {
             SendMessageW(active_list, WM_SETREDRAW, 1, 0);
@@ -2175,19 +2457,6 @@ mod nav_tests {
         assert_eq!(clamp_nav_w(480, 761, 1.0), 441); // leaves 320 DIP for the file list
         assert_eq!(clamp_nav_w(400, 1522, 2.0), 400); // 1522px at 200% DPI = 761 DIP
     }
-
-    #[test]
-    fn a_dragged_column_never_pushes_size_out_of_the_list() {
-        use super::clamp_col_drag;
-        let w = [400, 160, 140, 96]; // sum = 796 in an 820 px list
-        assert_eq!(clamp_col_drag(3, &w, 200, 820, 40), 120); // Size stops at list right edge (820 - 700 = 120)
-        assert_eq!(clamp_col_drag(3, &w, 60, 820, 40), 60);   // shrinking Size left is allowed
-        assert_eq!(clamp_col_drag(3, &w, 10, 820, 40), 40);   // never below min_w
-        assert_eq!(clamp_col_drag(0, &w, 500, 820, 80), 424); // widening Name stops once Size hits list right edge
-        assert_eq!(clamp_col_drag(2, &w, 300, 820, 40), 164); // widening Type stops once Size hits list right edge
-        assert_eq!(clamp_col_drag(3, &w, 120, 700, 40), 96);  // already wider than list: cannot grow further
-        assert_eq!(clamp_col_drag(3, &w, 70, 700, 40), 70);   // already wider than list: shrinking still works
-    }
 }
 
 #[cfg(test)]
@@ -2212,6 +2481,70 @@ mod rename_tests {
         assert!(!has_invalid_name_chars("a file (copy) [1].txt"));
         assert!(!has_invalid_name_chars("新建文档.txt"));
         assert!(!has_invalid_name_chars(""));
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    #[test]
+    fn detail_columns_fit_their_content_and_name_takes_the_rest() {
+        // a wide list: the detail columns keep their wanted widths, Name gets the rest
+        assert_eq!(column_widths(900, [120, 80, 60], [100, 60, 50], 200), [640, 120, 80, 60]);
+        // a narrow list: the detail columns shrink toward their header widths, Name stays usable
+        let w = column_widths(420, [120, 80, 60], [100, 60, 50], 200);
+        assert_eq!(w[0], 200);
+        assert!(w[1] >= 100 && w[1] <= 120);
+        assert!(w[2] >= 60 && w[2] <= 80);
+        assert!(w[3] >= 50 && w[3] <= 60);
+        assert_eq!(w.iter().sum::<i32>(), 420, "the columns fit the list exactly");
+        // rounding up: both detail columns round up and would be one pixel too wide without settling
+        let w = column_widths(411, [101, 61, 50], [100, 60, 50], 200);
+        assert_eq!(w, [200, 100, 61, 50]);
+        assert_eq!(w.iter().sum::<i32>(), 411, "rounding never makes the columns wider than the list");
+        // narrower than Name plus the headers: Name keeps its minimum, the headers share the room left
+        let w = column_widths(300, [120, 80, 60], [100, 60, 50], 200);
+        assert_eq!(w, [200, 48, 29, 23]);
+        assert_eq!(w.iter().sum::<i32>(), 300);
+        // narrower than Name itself: Name takes the whole list
+        let w = column_widths(150, [120, 80, 60], [100, 60, 50], 200);
+        assert_eq!(w, [150, 0, 0, 0]);
+        // room left for Name below its minimum: Name keeps that room, the headers share the rest
+        let w = column_widths(150, [120, 80, 60], [100, 60, 50], 100);
+        assert_eq!(w, [100, 24, 15, 11]);
+        assert_eq!(w.iter().sum::<i32>(), 150);
+    }
+
+    #[test]
+    fn a_drag_stops_at_the_column_minimums_and_the_neighbours_follow() {
+        let mins = [200, 130, 90, 70];
+        // all detail columns are at their minimums: Name cannot grow
+        assert_eq!(resized([500, 130, 90, 70], mins, 0, 520), None);
+        // Name shrinks toward its minimum and Date modified takes the room
+        assert_eq!(resized([500, 130, 90, 70], mins, 0, 450), Some([450, 180, 90, 70]));
+        assert_eq!(resized([500, 130, 90, 70], mins, 0, 100), Some([200, 430, 90, 70]));
+        // Date modified is at its minimum already: a drag left changes nothing
+        assert_eq!(resized([500, 130, 90, 70], mins, 1, 100), None);
+        // Name grows: Date modified shrinks first, then Type, then Size, and the drag stops
+        assert_eq!(resized([500, 200, 150, 100], mins, 0, 600), Some([600, 130, 120, 100]));
+        assert_eq!(resized([500, 200, 150, 100], mins, 0, 700), Some([660, 130, 90, 70]));
+        // Date modified grows: Type gives the room; Type grows: Size gives it; Size is the last column
+        assert_eq!(resized([500, 200, 150, 100], mins, 1, 250), Some([500, 250, 100, 100]));
+        assert_eq!(resized([500, 200, 150, 100], mins, 2, 300), Some([500, 200, 180, 70]));
+        assert_eq!(resized([500, 200, 150, 100], mins, 2, 400), Some([500, 200, 180, 70]));
+        assert_eq!(resized([500, 200, 150, 100], mins, 3, 300), None);
+        // a shrink below the minimum stops at the minimum and gives the rest to the next column
+        assert_eq!(resized([500, 200, 150, 100], mins, 1, 50), Some([500, 130, 220, 100]));
+        // whatever the drag, the four widths still sum to the list width
+        for k in 0..3 {
+            for target in [0, 50, 100, 150, 200, 300, 500, 900] {
+                if let Some(w) = resized([500, 200, 150, 100], mins, k, target) {
+                    assert_eq!(w.iter().sum::<i32>(), 950, "drag {k} to {target}");
+                    assert!(w.iter().zip(mins).all(|(a, b)| *a >= b), "drag {k} to {target}: {w:?}");
+                }
+            }
+        }
     }
 }
 

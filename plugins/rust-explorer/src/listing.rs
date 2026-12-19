@@ -44,10 +44,11 @@ pub(super) fn sort_rows(rows: &mut [Row], col: usize, asc: bool, grouped: bool) 
     match col {
         1 => sort_by(rows, asc, |r| r.time),
         2 => sort_by(rows, asc, |r| type_text(&r.name, r.dir)),
-        3 => sort_by(rows, asc, |r| r.size),
+        3 => sort_by(rows, asc, |r| if r.size == SIZE_UNKNOWN { 0 } else { r.size }),
         _ => {}
     }
     if !mixed { rows.sort_by_key(|r| !r.dir); }
+
     // grouped by date: the groups are contiguous (the stable sort keeps the order above inside each one)
     if grouped {
         bucket_refresh();
@@ -271,6 +272,44 @@ pub(super) fn sort_and_regroup(st: &mut State, col: usize, asc: bool) -> usize {
     st.rows.len()
 }
 
+/// The list is sorted by Size and folder sizes keep arriving: sort again, with the selection and the focus kept on
+/// the same items (by name), so the chosen rows stay chosen when they move. The rows of folded date groups take
+/// part too (they are in `hidden`). Nothing to do in the thumbnail views, where sizes are not listed.
+/// False = a name box is open; its row must not move, so the caller tries again later.
+pub(super) fn resort_by_size(list: HWND) -> bool {
+    if ST.with_borrow(|st| st.thumbs || st.grouped_icons) { return true; }
+    if unsafe { SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) } != 0 { return false; }
+    let (sel, focus, asc) = ST.with_borrow(|st| {
+        let mut sel: Vec<String> = Vec::new();
+        let mut i = -1isize;
+        loop {
+            i = put(st.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            let Some(r) = usize::try_from(i).ok().and_then(|i| st.rows.get(i)) else { break };
+            if !r.hdr && !sel.contains(&r.name) { sel.push(r.name.clone()); }
+        }
+        let fi = put(st.list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
+        let focus = usize::try_from(fi).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| r.name.clone());
+        (sel, focus, SORT_ASC.load(Relaxed))
+    });
+    let mut item: LVITEMW = unsafe { std::mem::zeroed() };
+    item.stateMask = LVIS_SELECTED | LVIS_FOCUSED; // the old indices hold other rows now
+    put(list, LVM_SETITEMSTATE, usize::MAX, &item as *const _ as isize);
+    let n = ST.with_borrow_mut(|st| sort_and_regroup(st, 3, asc));
+    if n == 0 { return true; }
+    ST.with_borrow(|st| {
+        for (i, r) in st.rows.iter().enumerate() {
+            let state = (if !r.hdr && sel.contains(&r.name) { LVIS_SELECTED } else { 0 })
+                | (if !r.hdr && focus.as_deref() == Some(r.name.as_str()) { LVIS_FOCUSED } else { 0 });
+            if state == 0 { continue; }
+            item.stateMask = state;
+            item.state = state;
+            put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
+        }
+    });
+    put(list, LVM_REDRAWITEMS, 0, n as isize - 1);
+    true
+}
+
 /// Explorer's "Type" column in short form: "File folder", "TXT file", "File".
 pub(super) fn type_text(name: &str, dir: bool) -> String {
     if dir { return t!("Папка с файлами", "File folder", ja: "ファイル フォルダー", pt: "Pasta de arquivos", zh: "文件夹", es: "Carpeta de archivos", de: "Dateiordner", fr: "Dossier", tr: "Dosya klasörü", tw: "檔案資料夾").into(); }
@@ -306,7 +345,7 @@ pub(super) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     }
     let grouped = group_on(dir);
     if sh::is_portable(dir) {
-        let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
+        let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: if folder { SIZE_UNKNOWN } else { 0 }, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
         sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed), false);
         return Some(rows);
     }
@@ -330,6 +369,7 @@ pub(super) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
             rows.push(row(name, m.as_ref()));
         }
     }
+    if !desk() { fill_known_sizes(dir, &mut rows); } // sizes found earlier this session: a tab opened again shows them at once
     sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed), grouped);
     Some(rows)
 }
@@ -493,7 +533,7 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
     }
     unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
     shellwin::navigated(&dir);
-    if !desk() { list_view(list, this_pc(&dir)); ui::place_edit(tab); }
+    if !desk() { list_view(list, this_pc(&dir)); unsafe { ui::measure_columns(main_list, same) }; ui::place_edit(tab); }
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
     if desk() {
@@ -510,12 +550,14 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
         put(list, LVM_DELETEALLITEMS, 0, 0);
         put(list, LVM_SETITEMCOUNT, n, 0);
     }
+    unsafe { InvalidateRect(list, ptr::null(), 0) }; // one full repaint: no row of the folder or tab we left stays on screen
     if let Some(child) = (!desk()).then(|| came_from(&from, &dir)).flatten() {
         select_row(&child);
     }
     if !this_pc(&dir) {
-        let names = ST.with_borrow(|st| st.rows.iter().chain(st.hidden.iter().flatten()).filter(|r| r.dir && !r.hdr).map(|r| r.name.clone()).collect());
-        folder_sizes(h, dir, names);
+        // sizes found earlier this session are already on the rows: walk only the folders still unknown
+        let names: Vec<String> = ST.with_borrow(|st| st.rows.iter().chain(st.hidden.iter().flatten()).filter(|r| r.dir && !r.hdr && r.size == SIZE_UNKNOWN).map(|r| r.name.clone()).collect());
+        if !names.is_empty() { folder_sizes(h, dir, names); }
     }
 }
 
