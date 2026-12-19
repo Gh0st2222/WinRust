@@ -30,15 +30,74 @@ pub(super) fn properties(path: &PathBuf) {
     unsafe { ShellExecuteExW(&mut sei) };
 }
 
+/// "New" as the menus show it.
+pub(super) fn new_label() -> &'static str { t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建", es: "Nuevo", de: "Neu", fr: "Nouveau", tr: "Yeni", tw: "新增", ko: "새로 만들기") }
+
+/// The menu entry that makes a folder.
+pub(super) fn new_folder_label() -> &'static str { t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹", es: "Nueva carpeta", de: "Neuer Ordner", fr: "Nouveau dossier", tr: "Yeni klasör", tw: "新增資料夾", ko: "새 폴더") }
+
+/// The menu entry that makes a text document.
+pub(super) fn new_text_label() -> &'static str { t!("Новый текстовый файл", "New text file", ja: "新しいテキスト ドキュメント", pt: "Novo arquivo de texto", zh: "新建文本文件", es: "Nuevo archivo de texto", de: "Neue Textdatei", fr: "Nouveau fichier texte", tr: "Yeni metin dosyası", tw: "新增文字檔", ko: "새 텍스트 파일") }
+
+/// The name a new text document gets on disk.
+pub(super) fn new_text_name() -> &'static str { t!("Новый текстовый документ.txt", "New text document.txt", ja: "新しいテキスト ドキュメント.txt", pt: "Novo documento de texto.txt", zh: "新建文本文档.txt", es: "Nuevo documento de texto.txt", de: "Neues Textdokument.txt", fr: "Nouveau document texte.txt", tr: "Yeni metin belgesi.txt", tw: "新增文字文件.txt", ko: "새 텍스트 문서.txt") }
+
+/// True when the current view can get new items: a real folder (not This PC, an archive, a phone or the Recycle Bin) and not search results.
+pub(super) fn can_create(dir: &Path) -> bool {
+    !ui::searching() && !this_pc(dir) && !is_bin(dir) && zipx::split_zip(dir).is_none() && !sh::is_portable(&dir.to_path_buf())
+}
+
+/// The name a new item gets on try `n`: "New folder", "New folder (2)", ...; a file keeps its extension.
+pub(super) fn new_entry_name(base: &str, folder: bool, n: u32) -> String {
+    if n <= 1 { return base.to_string(); }
+    let (stem, ext) = match base.rsplit_once('.') { Some((s, e)) if !folder && !s.is_empty() => (s, format!(".{e}")), _ => (base, String::new()) };
+    format!("{stem} ({n}){ext}")
+}
+
+fn creation_error(dir: &Path, name: &str, e: &std::io::Error) -> String {
+    tf!("Не удалось создать «{}» в папке {}: {}", "Couldn't create \"{}\" in {}: {}", ja: "{} を {} に作成できませんでした: {}", pt: "Não foi possível criar \"{}\" em {}: {}", zh: "无法创建“{}”（{}）：{}", es: "No se pudo crear \"{}\" en {}: {}", de: "\"{}\" konnte in {} nicht erstellt werden: {}", fr: "Impossible de créer « {} » dans {} : {}", tr: "\"{}\" {} klasöründe oluşturulamadı: {}", tw: "無法建立「{}」（{}）：{}", ko: "{}을(를) {}에 만들 수 없습니다: {}", name, dir.display(), e)
+}
+
 /// New folder / new empty file with a free name ("New folder", "New folder (2)", ...); returns the name it got.
-pub(super) fn new_entry(dir: &PathBuf, base: &str, folder: bool) -> Option<String> {
-    if zipx::split_zip(dir).is_some() { return None; }
-    let (stem, ext) = match base.rsplit_once('.') { Some((s, e)) if !folder => (s.to_string(), format!(".{e}")), _ => (base.to_string(), String::new()) };
-    let path = (1..).map(|n| dir.join(if n == 1 { base.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| !p.exists());
-    let p = path?;
-    if folder { fs::create_dir(&p) } else { fs::File::create(&p).map(drop) }.ok()?;
-    record_created(&p, folder);
-    p.file_name().map(|n| n.to_string_lossy().into_owned())
+/// An existing item is never opened or truncated: folders are made with mkdir, files with CREATE_NEW, and a name taken
+/// since the last try is simply the next number. Failures come back as a text for the user, never as a silent None.
+pub(super) fn new_entry(dir: &PathBuf, base: &str, folder: bool) -> Result<String, String> {
+    if zipx::split_zip(dir).is_some() {
+        return Err(t!("Эта папка находится внутри архива: здесь нельзя создавать файлы и папки", "This folder is inside an archive: new items cannot be created here", ja: "このフォルダーはアーカイブ内にあります: ここでは新しい項目を作成できません", pt: "Esta pasta está dentro de um arquivo: não é possível criar novos itens aqui", zh: "此文件夹位于压缩文件内：无法在此创建新项目", es: "Esta carpeta está dentro de un archivo: no se pueden crear elementos nuevos aquí", de: "Dieser Ordner liegt in einem Archiv: Hier können keine neuen Elemente erstellt werden", fr: "Ce dossier se trouve dans une archive : impossible d’y créer de nouveaux éléments", tr: "Bu klasör bir arşivin içinde: burada yeni öğe oluşturulamaz", tw: "此資料夾位於壓縮檔內：無法在此建立新項目", ko: "이 폴더는 압축 파일 안에 있어 새 항목을 만들 수 없습니다").to_string());
+    }
+    let mut last = (new_entry_name(base, folder, 1), None);
+    for n in 1..=9999u32 {
+        let name = new_entry_name(base, folder, n);
+        let path = dir.join(&name);
+        let made = if folder {
+            fs::create_dir(&path)
+        } else {
+            fs::OpenOptions::new().write(true).create_new(true).open(&path).map(drop)
+        };
+        match made {
+            Ok(()) => {
+                record_created(&path, folder);
+                return Ok(name);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = (name, Some(e)),
+            Err(e) => return Err(creation_error(dir, &name, &e)),
+        }
+    }
+    let e = last.1.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::AlreadyExists, "name not free"));
+    Err(creation_error(dir, &last.0, &e))
+}
+
+/// Makes a new folder or text document in `dir`, reloads the view and opens the name box on the new row.
+/// A failure is shown to the user; nothing changes silently.
+pub(super) fn create_entry(h: HWND, dir: &PathBuf, folder: bool) {
+    let base = if folder { new_folder_label() } else { new_text_name() };
+    match new_entry(dir, base, folder) {
+        Ok(name) => {
+            reload(h);
+            rename_new(Some(name));
+        }
+        Err(e) => warn(h, &e),
+    }
 }
 
 /// After the reload that shows it: selects the new entry `name` and opens the name box on it, as Explorer does.
@@ -284,5 +343,51 @@ mod tests {
         assert!(!clear_cut(false, 10, 10));
         assert!(!clear_cut(true, 10, 11));
         assert!(!clear_cut(true, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod new_entry_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = env::temp_dir().join(format!("rx-new-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn names_get_numbers_after_the_first() {
+        assert_eq!(new_entry_name("New folder", true, 1), "New folder");
+        assert_eq!(new_entry_name("New folder", true, 2), "New folder (2)");
+        assert_eq!(new_entry_name("New text document.txt", false, 3), "New text document (3).txt");
+        assert_eq!(new_entry_name("v1.2", true, 2), "v1.2 (2)");
+    }
+
+    #[test]
+    fn creating_skips_taken_names_without_touching_existing_files() {
+        let d = temp_dir("taken");
+        fs::write(d.join("New text document.txt"), "keep me").unwrap();
+        fs::create_dir(d.join("New folder")).unwrap();
+        let file = new_entry(&d, "New text document.txt", false).unwrap();
+        let folder = new_entry(&d, "New folder", true).unwrap();
+        assert_eq!(file, "New text document (2).txt");
+        assert_eq!(folder, "New folder (2)");
+        assert_eq!(fs::read_to_string(d.join("New text document.txt")).unwrap(), "keep me");
+        assert!(d.join(&file).is_file() && fs::metadata(d.join(&file)).unwrap().len() == 0);
+        assert!(d.join(&folder).is_dir());
+        fs::write(d.join("New text document (2).txt"), "").unwrap();
+        assert_eq!(new_entry(&d, "New text document.txt", false).unwrap(), "New text document (3).txt");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_creation_reports_the_reason() {
+        let d = temp_dir("fail");
+        let gone = d.join("missing");
+        let err = new_entry(&gone, "New folder", true).unwrap_err();
+        assert!(err.contains("New folder") && err.contains("missing"), "{err}");
+        fs::remove_dir_all(&d).unwrap();
     }
 }

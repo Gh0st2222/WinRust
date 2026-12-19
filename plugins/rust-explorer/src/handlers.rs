@@ -134,6 +134,7 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { open_path(h, p); } } } // a folder in the left pane
             23 => bg_menu(h, None), // the folder menu: a long list leaves no empty spot to right-click (#320)
+            24 => new_menu(h, ui::new_menu_anchor()), // the New button's drop-down
             21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill
             _ => {}
         }
@@ -320,6 +321,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
             }
             LVN_KEYDOWN => {
                 return 0; // handled in the message loop via handle_list_key
+
             }
             LVN_BEGINLABELEDITW => {
                 if showing_drives() { return 1; }
@@ -506,9 +508,7 @@ pub(super) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
                 let _ = sh::clip_text(h, &path_text(&paths));
             }
             Action::ExplorerNewFolder => if !this_pc(&dir) && !in_zip() {
-                let made = new_entry(&dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹", es: "Nueva carpeta", de: "Neuer Ordner", fr: "Nouveau dossier", tr: "Yeni klasör", tw: "新增資料夾"), true);
-                reload(h);
-                rename_new(made);
+                create_entry(h, &dir, true);
             }
             Action::ExplorerToggleHidden => { SHOW_HIDDEN.fetch_xor(true, Relaxed); reload(h); }
             Action::ExplorerRefresh => { if showing_drives() { ui::nav_refresh(); } reload(h); }

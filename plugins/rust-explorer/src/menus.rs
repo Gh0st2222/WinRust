@@ -3,6 +3,22 @@
 
 use super::*;
 
+/// The toolbar's New menu. `at`: the screen point under the button (None: at the pointer).
+pub(super) fn new_menu(h: HWND, at: Option<POINT>) {
+    let id = unsafe {
+        let m = CreatePopupMenu();
+        let folder = format!("{}\tCtrl+Shift+N", new_folder_label());
+        menu::item(m, 1, "\u{E8F4}", &folder, false);
+        menu::item(m, 2, "\u{E8A5}", new_text_label(), false);
+        menu::track_at(h, m, at)
+    };
+    match id {
+        1 => create_entry(h, &cur_dir(), true),
+        2 => create_entry(h, &cur_dir(), false),
+        _ => {}
+    }
+}
+
 /// The menu for rows inside a zip. They are no shell items, so this is a small menu of our own.
 pub(super) fn zip_menu(h: HWND, paths: &[PathBuf]) {
     let id = unsafe {
