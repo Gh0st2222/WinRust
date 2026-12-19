@@ -7,6 +7,8 @@ use windows_sys::Win32::System::{Diagnostics::Debug::DebugActiveProcessStop, Dia
 pub enum To {
     Tool(&'static str, Option<String>),
     Windows,
+    /// A COM/OLE server start of a program we only stand in for: nothing to show, end at once.
+    Exit,
 }
 
 pub fn route(program: &str, args: &[String]) -> To {
@@ -25,7 +27,17 @@ pub fn route(program: &str, args: &[String]) -> To {
                 _ => To::Windows,
             }
         }
-        "wmplayer.exe" => To::Tool("player", args.iter().find(|a| std::path::Path::new(a).is_file()).cloned()),
+        // Windows also starts Media Player as its OLE server (`wmplayer.exe /Play -Embedding`) for its own
+        // file types: the file is not on the command line, it comes through COM. wintools cannot be that
+        // server, and an empty Player window would leave the program that asked for it waiting.
+        "wmplayer.exe" => {
+            let embedding = args.iter().any(|a| matches!(a.to_ascii_lowercase().as_str(), "-embedding" | "/embedding" | "-automation" | "/automation"));
+            match args.iter().find(|a| std::path::Path::new(a).is_file()) {
+                _ if embedding => To::Exit,
+                Some(f) => To::Tool("player", Some(f.clone())),
+                None => To::Tool("player", None),
+            }
+        }
         _ => To::Windows,
     }
 }
@@ -84,6 +96,11 @@ mod tests {
         assert_eq!(r("mmc.exe", &[&format!("{sys}devmgmt.msc")]), To::Tool("devices", None));
         assert_eq!(r("mmc.exe", &["services.msc"]), To::Windows);
         assert_eq!(r("mmc.exe", &["eventvwr.msc", "/computer=srv"]), To::Windows);
+        let media = format!(r"{}\Cargo.toml", env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(r("wmplayer.exe", &["/prefetch:6", "/Open", &media]), To::Tool("player", Some(media)));
+        assert_eq!(r("wmplayer.exe", &["/Play", "-Embedding"]), To::Exit);
+        assert_eq!(r("wmplayer.exe", &["/Enqueue", "-Embedding"]), To::Exit);
+        assert_eq!(r("wmplayer.exe", &[]), To::Tool("player", None));
         assert_eq!(tail(r#""C:\a b\wintools.exe"  "C:\x\mmc.exe" gpedit.msc"#), r#""C:\x\mmc.exe" gpedit.msc"#);
         assert_eq!(tail("w.exe"), "");
     }
