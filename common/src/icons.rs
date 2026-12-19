@@ -47,11 +47,16 @@ fn look(s: Style, light: bool) -> u16 {
     }
 }
 
+/// The icon resource of program `id` for the current style and variant.
+pub fn resource(id: u16) -> u16 {
+    let s = style();
+    id * 100 + variant() as u16 * 10 + look(s, s.light())
+}
+
 /// Gives `hwnd` the icon of program `id` for the current style and variant. Call it once the window exists and on
 /// every `style::msg()`; a program without these resources keeps the icon it has.
 pub fn apply(hwnd: HWND, id: u16) {
-    let s = style();
-    let res = id * 100 + variant() as u16 * 10 + look(s, s.light());
+    let res = resource(id);
     unsafe {
         for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
             let size = GetSystemMetrics(metric);

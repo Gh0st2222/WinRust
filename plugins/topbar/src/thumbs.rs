@@ -91,6 +91,12 @@ thread_local! {
 }
 
 unsafe fn load_card_icon(w: HWND) -> HICON {
+    // A window that names its own icon (the tools of wintools share one exe) keeps it, as the bar button does.
+    let res = win_relaunch_icon(w);
+    if !res.is_empty() {
+        let ic = relaunch_icon(&res, sc(48));
+        if !ic.is_null() { return ic; }
+    }
     let exe = exe_of(w);
     if is_app_frame(&exe) {
         let ic = store_icon_at(w, &win_aumid(w), sc(48));

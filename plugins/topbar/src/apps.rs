@@ -680,18 +680,28 @@ pub(super) unsafe fn lnk_aumid(lnk: &[u16]) -> String {
     .unwrap_or_default()
 }
 
-/// The icon resource ("file,index") a window names in PKEY_AppUserModel_RelaunchIconResource, "" if none.
-pub(super) unsafe fn win_relaunch_icon(h: HWND) -> String {
+/// A text property of a window's property store (PKEY_AppUserModel_*: 3 icon, 4 name, 5 app id), "" if none.
+unsafe fn win_text_prop(h: HWND, pid: u32) -> String {
     use windows::{core::GUID, Win32::{Foundation::{HWND as WHWND, PROPERTYKEY}, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow}}};
     (|| -> Option<String> {
         let ps: IPropertyStore = SHGetPropertyStoreForWindow(WHWND(h)).ok()?;
-        let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 3 }; // RelaunchIconResource
+        let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid };
         let p = PropVariantToStringAlloc(&ps.GetValue(&key).ok()?).ok()?;
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
         s
     })()
     .unwrap_or_default()
+}
+
+/// The icon resource ("file,index") a window names in PKEY_AppUserModel_RelaunchIconResource, "" if none.
+pub(super) unsafe fn win_relaunch_icon(h: HWND) -> String {
+    win_text_prop(h, 3)
+}
+
+/// The app name a window names in PKEY_AppUserModel_RelaunchDisplayNameResource, "" if none.
+pub(super) unsafe fn win_relaunch_name(h: HWND) -> String {
+    win_text_prop(h, 4)
 }
 
 /// "C:\x\app.ico,0" or "app.exe,-101" rendered at `px` pixels; null if it cannot be loaded.
@@ -712,17 +722,7 @@ pub(super) unsafe fn relaunch_icon(res: &str, px: i32) -> HICON {
 
 /// The AppUserModelID a window carries (Store apps, installed web apps), "" if none.
 pub(super) unsafe fn win_aumid(h: HWND) -> String {
-    use windows::{core::GUID, Win32::{Foundation::{HWND as WHWND, PROPERTYKEY}, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow}}};
-    (|| -> Option<String> {
-        let ps: IPropertyStore = SHGetPropertyStoreForWindow(WHWND(h)).ok()?;
-        let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 }; // PKEY_AppUserModel_ID
-        let p = PropVariantToStringAlloc(&ps.GetValue(&key).ok()?).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const _));
-        s
-    })()
-    .unwrap_or_default()
-    .to_lowercase()
+    win_text_prop(h, 5).to_lowercase()
 }
 
 #[cfg(test)]
