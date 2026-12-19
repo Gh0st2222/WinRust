@@ -1088,6 +1088,21 @@ pub fn drive_columns(list: HWND, drives: bool) {
     }
 }
 
+/// True when the point (x, y) is inside list rectangle `r` or within `margin` pixels left of it.
+fn in_list_area(r: RECT, x: i32, y: i32, margin: i32) -> bool {
+    x >= r.left - margin && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// True when a wheel message at the screen point in `lp` lies over the folder area: the list itself, its empty space
+/// and its margins (the strip left of the list belongs to the parent window).
+pub unsafe fn over_list_area(list: HWND, lp: LPARAM) -> bool {
+    if list.is_null() { return false; }
+    let mut r: RECT = std::mem::zeroed();
+    if GetWindowRect(list, &mut r) == 0 { return false; }
+    let margin = if desk() { 0 } else { sc(LIST_MARGIN) };
+    in_list_area(r, lp as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32, margin)
+}
+
 /// A left press in the list margins (the gap left of the list and the strip right of the last column) is sent to the
 /// list, so a drag from a margin selects rows the same way as a drag inside the list.
 pub unsafe fn forward_margin_press(h: HWND, wp: WPARAM, lp: LPARAM) -> bool {
@@ -3138,6 +3153,23 @@ mod new_button_tests {
         ST.with_borrow_mut(|st| st.dir = PathBuf::from(THIS_PC));
         let pc = layout(sc(1000), 1);
         assert_eq!((pc.new.left, pc.new.right), (0, 0), "no New button in This PC");
+    }
+}
+
+#[cfg(test)]
+mod wheel_area_tests {
+    use super::{in_list_area, RECT};
+    #[test]
+    fn ctrl_wheel_area_includes_the_list_and_its_left_margin() {
+        let r = RECT { left: 100, top: 50, right: 500, bottom: 400 };
+        assert!(in_list_area(r, 100, 50, 14));
+        assert!(in_list_area(r, 499, 399, 14));
+        assert!(in_list_area(r, 90, 200, 14), "the left margin strip belongs to the folder area");
+        assert!(in_list_area(r, 86, 200, 14));
+        assert!(!in_list_area(r, 85, 200, 14));
+        assert!(!in_list_area(r, 500, 200, 14));
+        assert!(!in_list_area(r, 200, 400, 14));
+        assert!(!in_list_area(r, 200, 49, 14));
     }
 }
 

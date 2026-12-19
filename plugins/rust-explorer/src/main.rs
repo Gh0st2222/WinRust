@@ -2753,10 +2753,13 @@ fn main() {
                     continue;
                 }
             }
-            // Ctrl+wheel over the icons: bigger or smaller, as in Explorer (the list itself would only scroll)
-            if msg.message == WM_MOUSEWHEEL && msg.wParam & 0x0008 != 0 && msg.hwnd == ST.with_borrow(|st| st.list) { // 8 = MK_CONTROL
-                zoom(GetAncestor(msg.hwnd, GA_ROOT), (msg.wParam >> 16) as u16 as i16 as i32);
-                continue;
+            // Ctrl+wheel over the folder area (items, empty space and margins): bigger or smaller, as in Explorer
+            if msg.message == WM_MOUSEWHEEL && msg.wParam & 0x0008 != 0 { // 8 = MK_CONTROL
+                let list = ST.with_borrow(|st| st.list);
+                if msg.hwnd == list || ui::over_list_area(list, msg.lParam) {
+                    zoom(GetAncestor(msg.hwnd, GA_ROOT), (msg.wParam >> 16) as u16 as i16 as i32);
+                    continue;
+                }
             }
             if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
                 let mods = winrust_common::shortcuts::current_mods();
