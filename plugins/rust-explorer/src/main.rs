@@ -2517,6 +2517,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 desk::context_menu(h, ST.with_borrow(|st| st.list), lp);
                 0
             }
+            // a left press in the list margins starts the drag in the list, like a drag inside the list
+            WM_LBUTTONDOWN if !desk() => {
+                if ui::forward_margin_press(h, wp, lp) { 0 } else { DefWindowProcW(h, m, wp, lp) }
+            }
             // the list margins belong to the window, not the list: right-clicking them opens the folder's own menu
             WM_RBUTTONUP if !desk() => {
                 let mut at = POINT { x: lp as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };

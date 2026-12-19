@@ -3,7 +3,7 @@
 //! native list themed dark with taller rows. Its metrics follow the window DPI.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
-use std::{cell::Cell, collections::HashMap, path::Path};
+use std::{cell::{Cell, RefCell}, collections::HashMap, path::Path};
 use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*}, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}, SystemInformation::GetTickCount64}, UI::Input::KeyboardAndMouse::{GetFocus, TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
 
 // The colours come from the WinRust style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
@@ -275,12 +275,21 @@ fn style_list_with_font(list: HWND, body: isize) {
 }
 
 pub const ROW_H: i32 = 36;
+pub const DETAILS_ROW_H: i32 = 40; // details row pitch: the row card plus its top and bottom margins
+const CARD_X: i32 = 6; // inset of a details row card from the left edge and from the last column
+const CARD_TOP: i32 = 6; // margin above each details row card, also under the header
+const CARD_BOTTOM: i32 = 2; // margin below each details row card (8 px between two cards)
+const GRID_GAP_X: i32 = 12; // extra margin between thumbnail grid cells
+const GRID_GAP_Y: i32 = 6; // extra margin between thumbnail grid rows
+const GRID_CARD_X: i32 = 6; // margin between a grid item card and its cell side
+const GRID_CARD_TOP: i32 = 2; // margin above a grid item card
+const GRID_CARD_BOTTOM: i32 = 2; // margin below a grid item card
 
-/// Details rows get ROW_H tall through an empty 1 px wide state image list (a row is as tall as its tallest image).
+/// Details rows get DETAILS_ROW_H tall through an empty 1 px wide state image list (a row is as tall as its tallest image).
 /// The thumbnail view instead gets icon cells sized by `thumb_spacing`, which always leaves room for two lines.
 pub fn row_height(list: HWND, on: bool) {
     unsafe {
-        let il = if on { ImageList_Create(1, sc(ROW_H), ILC_COLOR32, 1, 1) as isize } else { 0 };
+        let il = if on { ImageList_Create(1, sc(DETAILS_ROW_H), ILC_COLOR32, 1, 1) as isize } else { 0 };
         let old = SendMessageW(list, LVM_SETIMAGELIST, LVSIL_STATE as usize, il);
         if old != 0 { ImageList_Destroy(old as _); }
         if !on && !desk() { thumb_spacing(list); }
@@ -295,7 +304,9 @@ fn thumb_cell_w() -> i32 { (thumb() + sc(24)).max(sc(88)) }
 /// Labels are built on demand by `thumb_label` and cut to two lines, so the list never draws a selected item's
 /// label over the row below.
 pub(crate) unsafe fn thumb_spacing(list: HWND) {
-    let cx = thumb_cell_w();
+    // the plain thumbnail grid gets a gap between its cells; labels keep their own wrap width
+    let grid = ST.with(|c| c.try_borrow().is_ok_and(|st| st.thumbs && st.main_list == list && st.glist != list));
+    let cx = thumb_cell_w() + if grid { sc(GRID_GAP_X) } else { 0 };
     let dc = GetDC(list);
     let old = SelectObject(dc, SendMessageW(list, WM_GETFONT, 0, 0) as HGDIOBJ);
     let mut tm: TEXTMETRICW = std::mem::zeroed();
@@ -313,7 +324,7 @@ pub(crate) unsafe fn thumb_spacing(list: HWND) {
     });
     // the grouped icon view's pictures carry extra top padding for its date heading rows
     let pad = if ST.with(|c| c.try_borrow().is_ok_and(|st| st.glist == list)) { sc(GROUP_HEAD_PAD) } else { 0 };
-    let cy = thumb() + pad + line_h * 2 + sc(6);
+    let cy = thumb() + pad + line_h * 2 + sc(6) + if grid { sc(GRID_GAP_Y) } else { 0 };
     let want = ((cy as isize) << 16) | cx as isize;
     if put(list, LVM_GETITEMSPACING, 0, 0) != want { put(list, LVM_SETICONSPACING, 0, want); }
 }
@@ -549,7 +560,20 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     let list = cd.nmcd.hdr.hwndFrom;
     let (drives, thumbs, grouped_icons) = ST.with(|c| c.try_borrow().map_or((false, true, false), |s| (this_pc(&s.dir) && !searching(), s.thumbs, s.grouped_icons && s.glist == list)));
     if grouped_icons { return grouped_icons_draw(lp); } // the system list's date headings, repainted like the details ones
-    if thumbs && !drives { return CDRF_DODEFAULT as isize; }
+    if thumbs && !drives {
+        // the list paints the pictures and labels; the drag box sits above them
+        return match cd.nmcd.dwDrawStage {
+            CDDS_PREPAINT => CDRF_NOTIFYPOSTPAINT as isize,
+            CDDS_POSTPAINT => {
+                let list = cd.nmcd.hdr.hwndFrom;
+                let mut cr: RECT = std::mem::zeroed();
+                GetClientRect(list, &mut cr);
+                if let Some(mr) = marquee_rect_for(list) { draw_marquee(cd.nmcd.hdc, cr, mr); }
+                CDRF_DODEFAULT as isize
+            }
+            _ => CDRF_DODEFAULT as isize,
+        };
+    }
     let dc = cd.nmcd.hdc;
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
@@ -583,6 +607,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 DeleteObject(f_big);
                 DeleteObject(f_txt);
             }
+            if let Some(mr) = marquee_rect_for(list) {
+                draw_marquee(dc, rc(0, top, cr.right, cr.bottom), mr); // the drag box sits above the margins and the rows
+            }
             CDRF_DODEFAULT as isize
         }
         CDDS_ITEMPREPAINT => {
@@ -615,7 +642,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let sel = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32 & (LVIS_SELECTED | LVIS_DROPHILITED) != 0; // or a drag is over it
             let hot = ROWHOT.get() == i as isize;
             let focus = GetFocus() == list;
-            let pill = rc(sc(6), r.top + sc(2), right - sc(6), r.bottom - sc(2));
+            let pill = rc(sc(CARD_X), r.top + sc(CARD_TOP), right - sc(CARD_X), r.bottom - sc(CARD_BOTTOM));
             let bg = match (sel, focus) {
                 (true, true) => mix(listbg(), pal().accent, if hot { 0.26 } else { 0.20 }),
                 (true, false) => mix(listbg(), pal().text, 0.10),
@@ -634,8 +661,8 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
             let (mut iw, mut ih) = (0, 0);
             ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
-            if icon >= 0 && clip == clipcue::CUT { draw_dimmed(himl, icon, dc, x[0] + sc(16), (r.top + r.bottom - ih) / 2, iw, ih); } // a cut file waits half-faded, like in Explorer
-            else if icon >= 0 { ImageList_Draw(himl as _, icon, dc, x[0] + sc(16), (r.top + r.bottom - ih) / 2, ILD_TRANSPARENT); }
+            if icon >= 0 && clip == clipcue::CUT { draw_dimmed(himl, icon, dc, x[0] + sc(16), (pill.top + pill.bottom - ih) / 2, iw, ih); } // a cut file waits half-faded, like in Explorer
+            else if icon >= 0 { ImageList_Draw(himl as _, icon, dc, x[0] + sc(16), (pill.top + pill.bottom - ih) / 2, ILD_TRANSPARENT); }
             let (f_name, f_det) = list_fonts();
             SetBkMode(dc, TRANSPARENT as i32);
             let of = SelectObject(dc, f_name as HFONT);
@@ -649,17 +676,17 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 fill(dc, rc(frame.left + 1, frame.top + 1, frame.right - 1, frame.bottom - 1), self::pill(), sc(4));
                 fill(dc, rc(frame.left + 1, frame.bottom - sc(2), frame.right - 1, frame.bottom), pal().accent, sc(2));
             } else {
-                text(dc, &shown, rc(x[0] + sc(16) + iw + sc(12), r.top, x[1] - sc(8), r.bottom), pal().text, DT_LEFT);
+                text(dc, &shown, rc(x[0] + sc(16) + iw + sc(12), pill.top, x[1] - sc(8), pill.bottom), pal().text, DT_LEFT);
             }
             SelectObject(dc, f_det as HFONT);
             let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
             let details = if drives { drive_text(&name, 1) } else { friendly_date(time) };
-            text(dc, &details, rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
+            text(dc, &details, rc(x[1] + sc(10), pill.top, x[2] - sc(8), pill.bottom), dim, DT_LEFT);
             let kind = if drives { drive_text(&name, 2) } else if hit_of_search { p.parent().map_or(String::new(), |d| d.to_string_lossy().into_owned()) } else { type_text(&name, is_dir) };
-            text(dc, &kind, rc(x[2] + sc(10), r.top, x[3] - sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
+            text(dc, &kind, rc(x[2] + sc(10), pill.top, x[3] - sc(8), pill.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
             if drives || size != SIZE_UNKNOWN { // folders show their size once the background walk has found it
                 let capacity = if drives { drive_text(&name, 3) } else { size_text(size) };
-                text(dc, &capacity, rc(x[3] + sc(10), r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_LEFT);
+                text(dc, &capacity, rc(x[3] + sc(10), pill.top, x[3] + cw[3] - sc(14), pill.bottom), dim, DT_LEFT);
             }
             SelectObject(dc, of);
             CDRF_SKIPDEFAULT as isize
@@ -1061,6 +1088,288 @@ pub fn drive_columns(list: HWND, drives: bool) {
     }
 }
 
+/// A left press in the list margins (the gap left of the list and the strip right of the last column) is sent to the
+/// list, so a drag from a margin selects rows the same way as a drag inside the list.
+pub unsafe fn forward_margin_press(h: HWND, wp: WPARAM, lp: LPARAM) -> bool {
+    let list = ST.with(|c| c.try_borrow().ok().map_or(ptr::null_mut(), |s| s.list));
+    if list.is_null() { return false; }
+    let mut pt = POINT { x: lp as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+    MapWindowPoints(h, list, &mut pt as *mut POINT, 1);
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(list, &mut cr);
+    if pt.y < 0 || pt.y >= cr.bottom { return false; }
+    let grid = grid_view(list);
+    if !grid {
+        // the header band beside the margins is not part of the row area
+        let hdr: HWND = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+        if !hdr.is_null() {
+            let mut hr: RECT = std::mem::zeroed();
+            if GetWindowRect(hdr, &mut hr) != 0 && pt.y < hr.bottom - hr.top { return false; }
+        }
+    }
+    if custom_rows(list) {
+        if point_on_row(list, cr, pt) { return false; }
+        start_margin_drag(list, pt);
+        return true;
+    }
+    if grid {
+        if point_on_grid(list, cr, pt) { return false; }
+        start_margin_drag(list, pt);
+        return true;
+    }
+    let left_margin = pt.x < 0;
+    let right_margin = pt.x >= columns_right(cr.right) && pt.x < cr.right;
+    if !left_margin && !right_margin { return false; }
+    let l = (((pt.y & 0xFFFF) as isize) << 16) | ((pt.x & 0xFFFF) as isize);
+    SendMessageW(list, WM_LBUTTONDOWN, wp | 1, l);
+    true
+}
+
+struct Marquee {
+    hwnd: HWND,
+    start: POINT,
+    cur: POINT,
+    base: Vec<usize>,
+    applied: Vec<bool>,
+}
+
+thread_local! {
+    static MARQUEE: RefCell<Option<Marquee>> = const { RefCell::new(None) };
+}
+
+fn norm_rect(a: POINT, b: POINT) -> RECT {
+    rc(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
+}
+
+/// True when the list paints its own detail row cards (details views, This PC; not thumbnails or grouped icons).
+unsafe fn custom_rows(h: HWND) -> bool {
+    ST.with(|c| c.try_borrow().ok().is_some_and(|s| s.main_list == h && (!s.thumbs || (this_pc(&s.dir) && !searching()))))
+}
+
+/// True when the list is the plain thumbnail grid (not details, This PC or the grouped icon list).
+unsafe fn grid_view(h: HWND) -> bool {
+    ST.with(|c| c.try_borrow().ok().is_some_and(|s| (searching() || !this_pc(&s.dir)) && !s.grouped_icons && s.thumbs && s.main_list == h))
+}
+
+/// The visible card of a detail row; the space around it is a margin.
+fn card_rect(item: RECT, cr: RECT) -> RECT {
+    rc(sc(CARD_X), item.top + sc(CARD_TOP), columns_right(cr.right) - sc(CARD_X), item.bottom - sc(CARD_BOTTOM))
+}
+
+/// The visible card of a thumbnail grid item; the space around it is a margin.
+fn grid_card_rect(item: RECT) -> RECT {
+    rc(item.left + sc(GRID_CARD_X), item.top + sc(GRID_CARD_TOP), item.right - sc(GRID_CARD_X), item.bottom - sc(GRID_CARD_BOTTOM))
+}
+
+/// True when the client point is on a detail row card, or on a date heading row (which is still a clickable row).
+unsafe fn point_on_row(h: HWND, cr: RECT, pt: POINT) -> bool {
+    if pt.y < 0 || pt.y >= cr.bottom { return false; }
+    let mut ht: LVHITTESTINFO = std::mem::zeroed();
+    ht.pt = pt;
+    let i = SendMessageW(h, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+    let Some(i) = usize::try_from(i).ok() else { return false };
+    let hdr = ST.with(|c| c.try_borrow().ok().and_then(|s| s.rows.get(i).map(|r| r.hdr)).unwrap_or(false));
+    if hdr { return pt.x >= 0 && pt.x < columns_right(cr.right); }
+    let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+    if SendMessageW(h, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) == 0 { return false; }
+    let card = card_rect(r, cr);
+    pt.x >= card.left && pt.x < card.right && pt.y >= card.top && pt.y < card.bottom
+}
+
+/// True when the client point is on a thumbnail grid item card; the gaps between the cards are margins.
+unsafe fn point_on_grid(h: HWND, cr: RECT, pt: POINT) -> bool {
+    if pt.x < 0 || pt.y < 0 || pt.x >= cr.right || pt.y >= cr.bottom { return false; }
+    let mut ht: LVHITTESTINFO = std::mem::zeroed();
+    ht.pt = pt;
+    let i = SendMessageW(h, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+    let Some(i) = usize::try_from(i).ok() else { return false };
+    let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+    if SendMessageW(h, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) == 0 { return false; }
+    let card = grid_card_rect(r);
+    pt.x >= card.left && pt.x < card.right && pt.y >= card.top && pt.y < card.bottom
+}
+
+fn marquee_rect_for(h: HWND) -> Option<RECT> {
+    MARQUEE.with_borrow(|m| m.as_ref().filter(|m| m.hwnd == h).map(|m| norm_rect(m.start, m.cur)))
+}
+
+fn marquee_active(h: HWND) -> bool {
+    MARQUEE.with_borrow(|m| m.as_ref().is_some_and(|m| m.hwnd == h))
+}
+
+unsafe fn invalidate_marquee(h: HWND, r: RECT) {
+    if (r.right > r.left || r.bottom > r.top) && r.right >= r.left && r.bottom >= r.top {
+        let d = RECT { left: r.left - 2, top: r.top - 2, right: r.right + 2, bottom: r.bottom + 2 };
+        InvalidateRect(h, &d, 0);
+        // the strip left of the list belongs to the main window: repaint the part of the box that lies in it
+        let parent = GetParent(h);
+        if !parent.is_null() {
+            let mut o = POINT { x: 0, y: 0 };
+            MapWindowPoints(h, parent, &mut o, 1);
+            let mut m = r;
+            MapWindowPoints(h, parent, &mut m as *mut RECT as *mut POINT, 2);
+            let strip = rc(o.x - sc(LIST_MARGIN), m.top, o.x, m.bottom);
+            let inter = rc(m.left.max(strip.left), m.top.max(strip.top), m.right.min(strip.right), m.bottom.min(strip.bottom));
+            if inter.right > inter.left && inter.bottom > inter.top {
+                let ir = RECT { left: inter.left - 2, top: inter.top - 2, right: inter.right + 2, bottom: inter.bottom + 2 };
+                InvalidateRect(parent, &ir, 0);
+            }
+        }
+    }
+}
+
+/// Starts a marquee drag from a margin of the details list. The press clears the old selection (Ctrl keeps and adds to
+/// it), takes the mouse so the drag stays on the list, and lets the moves select the rows the box crosses.
+pub unsafe fn start_margin_drag(list: HWND, pt: POINT) {
+    if !(custom_rows(list) || grid_view(list)) || marquee_active(list) { return; }
+    SetFocus(list);
+    SetCapture(list);
+    let ctrl = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL as i32) < 0;
+    let n = ST.with(|c| c.try_borrow().map_or(0, |s| s.rows.len()));
+    let mut applied = vec![false; n];
+    let mut selected = vec![];
+    if ctrl {
+        let mut i = -1isize;
+        loop {
+            i = SendMessageW(list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            let Some(u) = usize::try_from(i).ok() else { break };
+            if u < n { applied[u] = true; selected.push(u); }
+        }
+    } else {
+        let mut old = vec![];
+        let mut i = -1isize;
+        loop {
+            i = SendMessageW(list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            let Some(u) = usize::try_from(i).ok() else { break };
+            old.push(u);
+        }
+        let mut it: LVITEMW = std::mem::zeroed();
+        it.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+        SendMessageW(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
+        if custom_rows(list) { for u in old { redraw_row(list, u as isize); } }
+    }
+    let hot = ROWHOT.replace(-1);
+    if hot >= 0 && custom_rows(list) { redraw_row(list, hot); }
+    MARQUEE.with_borrow_mut(|m| *m = Some(Marquee { hwnd: list, start: pt, cur: pt, base: selected, applied }));
+}
+
+/// Moves the margin drag to `pt`: selects the rows whose cards the box crosses (plus the Ctrl base rows) and repaints
+/// the old and new box regions.
+unsafe fn move_margin_drag(h: HWND, pt: POINT) {
+    let Some((start, old_cur, base)) = MARQUEE.with_borrow(|m| m.as_ref().filter(|m| m.hwnd == h).map(|m| (m.start, m.cur, m.base.clone()))) else { return };
+    let old_r = norm_rect(start, old_cur);
+    let new_r = norm_rect(start, pt);
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(h, &mut cr);
+    let (n, hdrs) = ST.with(|c| c.try_borrow().map_or((0, vec![]), |s| (s.rows.len(), s.rows.iter().map(|r| r.hdr).collect::<Vec<_>>())));
+    let mut changed: Vec<(usize, bool)> = vec![];
+    if n > 0 && grid_view(h) {
+        let sp = SendMessageW(h, LVM_GETITEMSPACING, 0, 0) as u32;
+        let (cx, cy) = ((sp & 0xFFFF) as i32, ((sp >> 16) & 0xFFFF) as i32);
+        let mut r0 = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+        if cx > 0 && cy > 0 && SendMessageW(h, LVM_GETITEMRECT, 0, &mut r0 as *mut _ as isize) != 0 {
+            let cols = ((cr.right / cx).max(1)) as usize;
+            let slack = sc(8); // a card can sit a few pixels past its cell
+            for i in 0..n {
+                if hdrs.get(i).copied().unwrap_or(false) { continue; }
+                let (col, row) = (i % cols, i / cols);
+                let cell = rc(r0.left + col as i32 * cx, r0.top + row as i32 * cy, r0.left + (col as i32 + 1) * cx, r0.top + (row as i32 + 1) * cy);
+                if cell.right < new_r.left - slack || cell.left > new_r.right + slack || cell.bottom < new_r.top - slack || cell.top > new_r.bottom + slack { continue; }
+                let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+                if SendMessageW(h, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) == 0 { continue; }
+                let card = grid_card_rect(r);
+                let want = (card.right > new_r.left && card.left < new_r.right && card.bottom > new_r.top && card.top < new_r.bottom) || base.contains(&i);
+                let was = MARQUEE.with_borrow(|m| m.as_ref().and_then(|m| m.applied.get(i).copied()).unwrap_or(false));
+                if want != was {
+                    MARQUEE.with_borrow_mut(|m| if let Some(m) = m.as_mut() { if let Some(a) = m.applied.get_mut(i) { *a = want; } });
+                    changed.push((i, want));
+                }
+            }
+        }
+    } else if n > 0 {
+        let (left, right) = (sc(CARD_X), columns_right(cr.right) - sc(CARD_X));
+        let x_hit = new_r.left < right && new_r.right > left;
+        if x_hit {
+            let row_h = sc(DETAILS_ROW_H).max(1);
+            let top_idx = (SendMessageW(h, LVM_GETTOPINDEX, 0, 0) as i32).max(0);
+            let mut tr = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+            let top_top = if SendMessageW(h, LVM_GETITEMRECT, top_idx as usize, &mut tr as *mut _ as isize) != 0 { tr.top } else {
+                let hdr: HWND = SendMessageW(h, LVM_GETHEADER, 0, 0) as HWND;
+                let mut hr: RECT = std::mem::zeroed();
+                if !hdr.is_null() && GetClientRect(hdr, &mut hr) != 0 { hr.bottom } else { 0 }
+            };
+            let i0 = (top_idx + (new_r.top - top_top) / row_h - 2).max(0) as usize;
+            let i1 = ((top_idx + (new_r.bottom - top_top) / row_h + 2).max(0) as usize).min(n);
+            for i in i0..i1 {
+                if hdrs.get(i).copied().unwrap_or(false) { continue; }
+                let y = top_top + (i as i32 - top_idx) * row_h;
+                let (ctop, cbot) = (y + sc(CARD_TOP), y + row_h - sc(CARD_BOTTOM));
+                let want = (cbot > new_r.top && ctop < new_r.bottom) || base.contains(&i);
+                let was = MARQUEE.with_borrow(|m| m.as_ref().and_then(|m| m.applied.get(i).copied()).unwrap_or(false));
+                if want != was {
+                    MARQUEE.with_borrow_mut(|m| if let Some(m) = m.as_mut() { if let Some(a) = m.applied.get_mut(i) { *a = want; } });
+                    changed.push((i, want));
+                }
+            }
+        }
+    }
+    for &(i, want) in &changed {
+        let mut it: LVITEMW = std::mem::zeroed();
+        it.stateMask = LVIS_SELECTED;
+        it.state = if want { LVIS_SELECTED } else { 0 };
+        SendMessageW(h, LVM_SETITEMSTATE, i, &it as *const _ as isize);
+        if custom_rows(h) { redraw_row(h, i as isize); }
+    }
+    MARQUEE.with_borrow_mut(|m| if let Some(m) = m.as_mut() { if m.hwnd == h { m.cur = pt; } });
+    let mut dirty = old_r;
+    if new_r.right > new_r.left || new_r.bottom > new_r.top {
+        if dirty.right <= dirty.left && dirty.bottom <= dirty.top { dirty = new_r; } else {
+            dirty = rc(dirty.left.min(new_r.left), dirty.top.min(new_r.top), dirty.right.max(new_r.right), dirty.bottom.max(new_r.bottom));
+        }
+    }
+    invalidate_marquee(h, dirty);
+}
+
+/// Ends the margin drag: applies the last point, removes the box and releases the mouse capture.
+unsafe fn finish_margin_drag(h: HWND, release: bool, pt: Option<POINT>) {
+    if !marquee_active(h) { return; }
+    if let Some(p) = pt { move_margin_drag(h, p); }
+    if let Some(m) = MARQUEE.with_borrow_mut(|m| m.take()) {
+        if m.hwnd == h { invalidate_marquee(h, norm_rect(m.start, m.cur)); }
+    }
+    if release && GetCapture() == h { ReleaseCapture(); }
+}
+
+/// Paints the drag box above the list: a translucent accent fill (the rows stay visible) and a crisp 1 px border,
+/// clipped to `clip`.
+unsafe fn draw_marquee(dc: HDC, clip: RECT, mut mr: RECT) {
+    if mr.right == mr.left && mr.bottom > mr.top { mr.right += 1; } // a straight vertical drag still shows a 1 px box
+    if mr.bottom == mr.top && mr.right > mr.left { mr.bottom += 1; }
+    if mr.right <= mr.left || mr.bottom <= mr.top { return; }
+    if mr.right <= clip.left || mr.left >= clip.right || mr.bottom <= clip.top || mr.top >= clip.bottom { return; }
+    let saved = SaveDC(dc);
+    IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
+    let (w, h) = (mr.right - mr.left, mr.bottom - mr.top);
+    let mdc = CreateCompatibleDC(dc);
+    let bmp = CreateCompatibleBitmap(dc, w, h);
+    let old = SelectObject(mdc, bmp);
+    let b = CreateSolidBrush(pal().accent);
+    FillRect(mdc, &rc(0, 0, w, h), b);
+    DeleteObject(b);
+    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 30, AlphaFormat: 0 };
+    AlphaBlend(dc, mr.left, mr.top, w, h, mdc, 0, 0, w, h, bf);
+    SelectObject(mdc, old);
+    DeleteObject(bmp);
+    DeleteDC(mdc);
+    let line = mix(pal().accent, pal().text, 0.12);
+    let t = sc(1).max(1);
+    fill(dc, rc(mr.left, mr.top, mr.right, mr.top + t), line, 0);
+    fill(dc, rc(mr.left, mr.bottom - t, mr.right, mr.bottom), line, 0);
+    fill(dc, rc(mr.left, mr.top, mr.left + t, mr.bottom), line, 0);
+    fill(dc, rc(mr.right - t, mr.top, mr.right, mr.bottom), line, 0);
+    RestoreDC(dc, saved);
+}
+
 /// The list row under the pointer (-1: none), kept by the list's subclass.
 pub fn row_hot() -> isize { ROWHOT.get() }
 
@@ -1079,18 +1388,33 @@ unsafe fn redraw_row(list: HWND, i: isize) {
 /// custom draw to its parent, the list, so the hook sits on the list.
 unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     if matches!(m, LVM_SETITEMCOUNT | WM_NCHITTEST) && ST.with(|c| c.try_borrow().is_ok_and(|s| s.main_list == h || s.glist == h)) {
+        if m == LVM_SETITEMCOUNT && marquee_active(h) { finish_margin_drag(h, true, None); }
         let result = DefSubclassProc(h, m, wp, lp);
         if m == LVM_SETITEMCOUNT {
             if SendMessageW(h, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize { fit_browser_columns(h); } // the new row count may have added or removed the scrollbar
         } else if result == HTCLIENT as isize {
-            // Pass the right margin through to the folder menu on the window, in details and both icon views.
-            let mut pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+            // Margins do not belong to a row: they pass through to the window, which starts the margin drag or opens
+            // the folder menu. The grouped icon view keeps the right margin only.
+            let mut pt = POINT { x: lp as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             ScreenToClient(h, &mut pt);
             let mut cr: RECT = std::mem::zeroed();
             GetClientRect(h, &mut cr);
-            if pt.x >= columns_right(cr.right) { return HTTRANSPARENT as isize; }
+            if custom_rows(h) {
+                if !point_on_row(h, cr, pt) { return HTTRANSPARENT as isize; }
+            } else if grid_view(h) {
+                if !point_on_grid(h, cr, pt) { return HTTRANSPARENT as isize; }
+            } else if pt.x >= columns_right(cr.right) { return HTTRANSPARENT as isize; }
         }
         return result;
+    }
+    if (m == WM_MOUSEMOVE || m == WM_LBUTTONUP || m == WM_CAPTURECHANGED) && marquee_active(h) {
+        let pt = POINT { x: lp as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+        match m {
+            WM_MOUSEMOVE => { move_margin_drag(h, pt); }
+            WM_LBUTTONUP => { finish_margin_drag(h, true, Some(pt)); }
+            _ => { finish_margin_drag(h, false, None); }
+        }
+        return 0;
     }
     if m == WM_ERASEBKGND && NAV_DRAG.get().is_some() {
         return 1; // LVS_EX_DOUBLEBUFFER paints the full background; skipping erase eliminates resize flicker
@@ -1119,8 +1443,14 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
         // hover row for list_draw
         let mut ht: LVHITTESTINFO = std::mem::zeroed();
         let (mx, my) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-        ht.pt = POINT { x: mx, y: my };
-        let i = SendMessageW(h, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+        let pt = POINT { x: mx, y: my };
+        ht.pt = pt;
+        let mut i = SendMessageW(h, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+        if custom_rows(h) {
+            let mut cr: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut cr);
+            if !point_on_row(h, cr, pt) { i = -1; } // the space around the cards is margin, not a row
+        }
         let old = ROWHOT.replace(i);
         let mut moved = old != i;
         if moved {
@@ -1481,7 +1811,7 @@ pub unsafe fn paint_status(h: HWND) {
     if !nav.is_null() {
         let mut nr: RECT = std::mem::zeroed();
         if GetWindowRect(nav, &mut nr) != 0 {
-            let mut p = POINT { x: nr.left, y: 0 };
+            let mut p = POINT { x: nr.right, y: 0 };
             ScreenToClient(h, &mut p);
             nw = p.x.max(0);
         }
@@ -1496,6 +1826,12 @@ pub unsafe fn paint_status(h: HWND) {
             let hg = rc(nw, top, right, (top + hr.bottom).min(bottom));
             fill(dc, hg, pal().bg, 0);
             winrust_common::style::backdrop(dc, hg, sc(100) as f32 / 100.0);
+        }
+        // the drag box of a margin drag also covers the margin strip between the pane and the list
+        if let Some(mr) = marquee_rect_for(list) {
+            let mut m = mr;
+            MapWindowPoints(list, h, &mut m as *mut RECT as *mut POINT, 2);
+            draw_marquee(dc, rc(nw, top, right, bottom), m);
         }
     }
 
