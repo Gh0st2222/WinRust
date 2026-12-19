@@ -23,8 +23,9 @@ pub(super) fn name_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 pub(super) fn sort_rows(rows: &mut [Row], col: usize, asc: bool, grouped: bool) {
     fn key(r: &Row) -> &str { r.name.rsplit('\\').next().unwrap_or("") }
     let mixed = !desk() && mixed_marker().exists();
+    let size = |r: &Row| if r.size == SIZE_UNKNOWN { 0 } else { r.size };
     rows.sort_by(|a, b| {
-        let o = match col { 1 => a.time.cmp(&b.time), 2 => type_text(&a.name, a.dir).cmp(&type_text(&b.name, b.dir)), 3 => a.size.cmp(&b.size), _ => name_cmp(key(a), key(b)) };
+        let o = match col { 1 => a.time.cmp(&b.time), 2 => type_text(&a.name, a.dir).cmp(&type_text(&b.name, b.dir)), 3 => size(a).cmp(&size(b)), _ => name_cmp(key(a), key(b)) };
         let dirs = if mixed { std::cmp::Ordering::Equal } else { (!a.dir).cmp(&!b.dir) };
         dirs.then(if asc { o } else { o.reverse() }).then_with(|| name_cmp(key(a), key(b)))
     });
@@ -281,7 +282,7 @@ pub(super) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     if this_pc(dir) { return Some(ui::drive_rows()); }
     let grouped = group_on(dir);
     if sh::is_portable(dir) {
-        let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
+        let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: if folder { SIZE_UNKNOWN } else { 0 }, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
         sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed), false);
         return Some(rows);
     }
@@ -454,7 +455,7 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
     }
     unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
     shellwin::navigated(&dir);
-    if !desk() { list_view(list, this_pc(&dir)); unsafe { ui::measure_columns(main_list) }; ui::place_edit(tab); }
+    if !desk() { list_view(list, this_pc(&dir)); unsafe { ui::measure_columns(main_list, same) }; ui::place_edit(tab); }
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
     reset_thumbs();

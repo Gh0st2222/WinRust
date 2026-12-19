@@ -96,7 +96,8 @@ const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 /// Whether the bin holds anything: 0 not known yet, 1 empty, 2 full. Asked off the UI thread (a big bin is slow to count).
 static BIN_FULL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 thread_local! { static BIN_SHOWN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
-struct Row { name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool, grp: i8 } // time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index; grp: date group 0..7
+const SIZE_UNKNOWN: u64 = u64::MAX; // a folder whose size the background walk has not found yet
+struct Row { name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool, grp: i8 } // size: SIZE_UNKNOWN = folder size not known yet; time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index; grp: date group 0..7
 
 /// Back / forward trail of visited folders (one for the whole window, not per tab).
 #[derive(Default)]
@@ -133,7 +134,8 @@ const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<jobs::JobDo
 const WM_LABEL_FULL: u32 = WM_APP + 40; // rename box in the thumbnail view: lp = Box<(Vec<u16>, usize)> whole name + stem length
 
 fn row(name: String, m: Option<&fs::Metadata>) -> Row {
-    Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false, grp: -1 }
+    let dir = m.is_some_and(|m| m.is_dir());
+    Row { name, dir, size: if dir && !desk() { SIZE_UNKNOWN } else { m.map_or(0, |m| m.len()) }, time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false, grp: -1 }
 }
 
 // ---------- grouping by date ("Group by date" in the folder's menu): Today, Yesterday, Earlier this week, ... ----------
@@ -2031,8 +2033,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_DIRSIZE => {
                 let (era, name, n) = *Box::from_raw(wp as *mut (u32, String, u64));
                 if era == GEN.load(Relaxed) {
-                    let (list, row) = ST.with_borrow_mut(|st| (st.list, st.rows.iter_mut().position(|r| r.dir && r.name == name).inspect(|&i| st.rows[i].size = n)));
+                    let (list, main, row) = ST.with_borrow_mut(|st| {
+                        let mut row = None;
+                        for (i, r) in st.rows.iter_mut().enumerate() {
+                            if r.dir && r.name == name { r.size = n; row = Some(i); break; }
+                        }
+                        if row.is_none() { // a folder of a collapsed date group is not in the list right now
+                            for r in st.hidden.iter_mut().flatten() {
+                                if r.dir && r.name == name { r.size = n; break; }
+                            }
+                        }
+                        (st.list, st.main_list, row)
+                    });
                     if let Some(i) = row { put(list, LVM_REDRAWITEMS, i, i as isize); }
+                    if !desk() { ui::folder_size_fits(main, n); }
                 }
                 0
             }

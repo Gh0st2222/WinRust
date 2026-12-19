@@ -81,8 +81,9 @@ thread_local! {
     static PRESS: Cell<(i32, u64)> = const { Cell::new((i32::MIN, 0)) };
     static BRUSH: Cell<isize> = const { Cell::new(0) }; // address box background
     static NEW_W: Cell<i32> = const { Cell::new(0) }; // width of the New button at this DPI and font
-    static COL_W: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // wanted widths of Date modified, Type, Size (0: not measured yet)
-    static COL_MIN: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // their header widths: the smallest they shrink to
+    static COL_W: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // current widths of Date modified, Type, Size (0: not measured yet)
+    static COL_MIN: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // their smallest widths: the header and the widest value must fit
+    static COLFIT: Cell<bool> = const { Cell::new(false) }; // the code sets a column width: not a user drag
 }
 
 pub fn init_scale() {
@@ -182,7 +183,7 @@ pub unsafe fn restyle(h: HWND) {
     if list.is_null() { EnumChildWindows(h, Some(each), 0); } // Recycle Bin owns its controls
     else {
         style_browser_list(list, edit);
-        measure_columns(list);
+        measure_columns(list, false);
         if !glist.is_null() {
             style_browser_list(glist, edit);
             // a new style or DPI changes the row height (and the border's colour): re-fit the date group boxes
@@ -218,6 +219,7 @@ fn style_list_with_font(list: HWND, body: isize) {
         SetWindowTheme(list, w(if light { "Explorer" } else { "DarkMode_Explorer" }).as_ptr(), ptr::null());
         let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
         SetWindowTheme(hdr, w(if light { "ItemsView" } else { "DarkMode_ItemsView" }).as_ptr(), ptr::null());
+        SetWindowLongPtrW(hdr, GWL_STYLE, GetWindowLongPtrW(hdr, GWL_STYLE) | HDS_FULLDRAG as isize); // live column drag
         for (m, c) in [(LVM_SETBKCOLOR, listbg()), (LVM_SETTEXTBKCOLOR, listbg()), (LVM_SETTEXTCOLOR, pal().text)] { SendMessageW(list, m, 0, c as isize); }
         SendMessageW(list, WM_SETFONT, body as usize, 1);
         row_height(list, SendMessageW(list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize);
@@ -590,7 +592,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             text(dc, &details, rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
             let kind = if drives { drive_text(&name, 2) } else if hit_of_search { p.parent().map_or(String::new(), |d| d.to_string_lossy().into_owned()) } else { type_text(&name, is_dir) };
             text(dc, &kind, rc(x[2] + sc(10), r.top, x[3] - sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
-            if drives || !is_dir {
+            if drives || size != SIZE_UNKNOWN { // folders show their size once the background walk has found it
                 let capacity = if drives { drive_text(&name, 3) } else { size_text(size) };
                 text(dc, &capacity, rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT);
             }
@@ -767,9 +769,10 @@ fn share(base: [i32; 3], total: i32) -> [i32; 3] {
 }
 
 /// Column widths for a list `avail` px wide (`want` is never below `min`): Name keeps at least `min_name` while the
-/// list has that much room and takes what the other three leave; the other three keep their wanted widths while
-/// there is room, else shrink together toward their header minimums, and below that share what room is left.
-/// Rounding is settled so the four widths always sum to `avail`: the list never gets a horizontal scrollbar.
+/// list has that much room and takes what the other three leave; the other three keep their current widths while
+/// there is room, else shrink together toward their minimums (the header and widest value they must show), and
+/// below that share what room is left. Rounding is settled so the four widths always sum to `avail`: the list
+/// never gets a horizontal scrollbar.
 fn column_widths(avail: i32, want: [i32; 3], min: [i32; 3], min_name: i32) -> [i32; 4] {
     let avail = avail.max(0);
     let sum: i32 = want.iter().sum();
@@ -805,17 +808,23 @@ fn column_widths(avail: i32, want: [i32; 3], min: [i32; 3], min_name: i32) -> [i
     [name, rest[0], rest[1], rest[2]]
 }
 
+/// Sets one column width from code; the header's drag notifications are ignored for the change.
+unsafe fn set_column_width(list: HWND, i: usize, w: i32) {
+    let prev = COLFIT.replace(true);
+    SendMessageW(list, LVM_SETCOLUMNWIDTH, i, w as isize);
+    COLFIT.set(prev);
+}
+
 /// Name column takes what the other three leave, so the list never needs a horizontal scrollbar (Recycle Bin).
 pub unsafe fn fit_columns(list: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
     let rest: i32 = (1..4).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).sum();
-    SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, (cr.right - rest).max(sc(200)) as isize);
+    set_column_width(list, 0, (cr.right - rest).max(sc(200)));
 }
 
-/// Fits the browser list's columns to its width with the widths `measure_columns` took: Date modified, Type and
-/// Size keep the room their header and widest value need, Name takes the rest; on a narrow window the three
-/// detail columns shrink toward their headers first, so no horizontal scrollbar appears.
+/// Fits the browser list's columns to its width: Name takes what the other three leave; the other three never get
+/// narrower than the header and widest value they must show, and the user can make them wider by dragging.
 pub unsafe fn fit_browser_columns(list: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
@@ -825,16 +834,71 @@ pub unsafe fn fit_browser_columns(list: HWND) {
         want = [1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
         min = want;
     }
-    for (i, w) in column_widths(cr.right, want, min, sc(200)).into_iter().enumerate() {
-        if SendMessageW(list, LVM_GETCOLUMNWIDTH, i, 0) as i32 != w {
-            SendMessageW(list, LVM_SETCOLUMNWIDTH, i, w as isize);
-        }
+    let widths = column_widths(cr.right, want, min, sc(200));
+    let cur: [i32; 4] = [0, 1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
+    // narrower columns first, so the sum never passes the list width on the way (no scrollbar flash)
+    let mut order = [0usize, 1, 2, 3];
+    order.sort_by_key(|&k| widths[k] > cur[k]);
+    for k in order {
+        if widths[k] != cur[k] { set_column_width(list, k, widths[k]); }
     }
 }
 
-/// Measures the header and the widest value of the Date modified, Type and Size columns for the current rows and
-/// fits the columns. Call after a load, a search, a sort, or a style / DPI change.
-pub unsafe fn measure_columns(list: HWND) {
+/// Column widths after the user drags the divider right of column `k` to `target` px. A column never goes below
+/// its minimum; a growing column takes the room from the columns to its right, which stop at their minimums (the
+/// divider stops there); a shrinking column gives the freed room to the column right of the divider. The four
+/// widths keep summing to the list width. None = nothing changes.
+fn resized(cur: [i32; 4], mins: [i32; 4], k: usize, target: i32) -> Option<[i32; 4]> {
+    if k >= 3 { return None; }
+    let old = cur[k];
+    let new = target.max(mins[k]);
+    if new == old { return None; }
+    let mut next = cur;
+    if new > old {
+        let (mut need, mut taken) = (new - old, 0);
+        for j in k + 1..4 {
+            let t = need.min(next[j] - mins[j]);
+            next[j] -= t;
+            need -= t;
+            taken += t;
+        }
+        if taken == 0 { return None; } // everything to the right is at its minimum
+        next[k] += taken;
+    } else {
+        next[k] = new;
+        next[k + 1] += old - new;
+    }
+    Some(next)
+}
+
+/// The list is wide enough for every column minimum, so the user can resize the columns.
+unsafe fn columns_resizable(list: HWND) -> bool {
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(list, &mut cr);
+    let min = COL_MIN.with(|c| c.get());
+    min != [0; 3] && cr.right >= sc(200) + min.iter().sum::<i32>()
+}
+
+/// Applies a divider drag on the list: column `k` goes to `target` px within the limits (see `resized`).
+pub unsafe fn resize_column(list: HWND, k: usize, target: i32) {
+    if k > 2 || !columns_resizable(list) { return; }
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(list, &mut cr);
+    let min_name = sc(200);
+    let (want, min) = (COL_W.with(|c| c.get()), COL_MIN.with(|c| c.get()));
+    let cur = column_widths(cr.right, want, min, min_name);
+    let mins = [min_name, min[0], min[1], min[2]];
+    if let Some(next) = resized(cur, mins, k, target) {
+        COL_W.set([next[1], next[2], next[3]]);
+        fit_browser_columns(list);
+    }
+}
+
+/// Measures the header and the widest value of the Date modified, Type and Size columns: those widths are each
+/// column's minimum, so a column never shrinks below the text it shows. With `keep` the widths the user dragged
+/// stay (a sort, or a reload of the same folder); without it they fit the content again (another folder, another
+/// style). Call after a load, a search, a sort, or a style / DPI change.
+pub unsafe fn measure_columns(list: HWND, keep: bool) {
     let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
     if hdr.is_null() { return; }
     let dc = GetDC(list);
@@ -857,11 +921,10 @@ pub unsafe fn measure_columns(list: HWND) {
         *m = label_width(dc, &label) + sc(22);
         SelectObject(dc, old);
     }
-    let mut want = min;
     let old = SelectObject(dc, f_reg as HGDIOBJ);
     let mut fit = |k: usize, s: &str, pad: i32| {
         let width = label_width(dc, s) + sc(pad);
-        want[k] = want[k].max(width.min(sc(280)));
+        min[k] = min[k].max(width.min(sc(280)));
     };
     ST.with_borrow(|st| {
         for r in st.rows.iter().filter(|r| !r.hdr).take(2000) {
@@ -875,13 +938,35 @@ pub unsafe fn measure_columns(list: HWND) {
                     Path::new(&r.name).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned())
                 } else { type_text(&r.name, r.dir) };
                 fit(1, &kind, 18);
-                if !r.dir { fit(2, &size_text(r.size), 14); }
+                if r.size != SIZE_UNKNOWN { fit(2, &size_text(r.size), 14); }
             }
         }
     });
     SelectObject(dc, old);
     ReleaseDC(list, dc);
     for f in [f_reg, f_bold] { DeleteObject(f as HGDIOBJ); }
+    let prev = COL_W.with(|c| c.get());
+    COL_MIN.set(min);
+    COL_W.set(if keep { [prev[0].max(min[0]), prev[1].max(min[1]), prev[2].max(min[2])] } else { min });
+    fit_browser_columns(list);
+}
+
+/// A folder size arrived from the background walk: widen the Size column (and its minimum) when the new value
+/// needs more room than any value before it, so folder sizes are never cut off.
+pub unsafe fn folder_size_fits(list: HWND, size: u64) {
+    if list.is_null() || COL_MIN.with(|c| c.get()) == [0; 3] { return; }
+    let dc = GetDC(list);
+    let f = font(13, 400, ui_face()) as HFONT;
+    let old = SelectObject(dc, f as HGDIOBJ);
+    let width = (label_width(dc, &size_text(size)) + sc(14)).min(sc(280));
+    SelectObject(dc, old);
+    DeleteObject(f as HGDIOBJ);
+    ReleaseDC(list, dc);
+    let mut min = COL_MIN.with(|c| c.get());
+    if width <= min[2] { return; }
+    min[2] = width;
+    let mut want = COL_W.with(|c| c.get());
+    want[2] = want[2].max(width);
     COL_MIN.set(min);
     COL_W.set(want);
     fit_browser_columns(list);
@@ -999,6 +1084,21 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
                 }
                 _ => 0,
             };
+        }
+        let code = nm.hdr.code;
+        if nm.hdr.hwndFrom == hdr && !COLFIT.get() {
+            let nh = &*(lp as *const NMHEADERW);
+            if code == HDN_BEGINTRACKW {
+                // the right edge of the last column has no column to take room from; a too narrow list cannot resize
+                return (nh.iItem >= 3 || !columns_resizable(h)) as isize;
+            }
+            if code == HDN_ITEMCHANGINGW || code == HDN_TRACKW || code == HDN_ENDTRACKW {
+                if !nh.pitem.is_null() {
+                    let item = &*nh.pitem;
+                    if item.mask & HDI_WIDTH != 0 && (0..3).contains(&nh.iItem) { resize_column(h, nh.iItem as usize, item.cxy); }
+                }
+                if code == HDN_ITEMCHANGINGW { return 1; } // the columns were set here, not by the header
+            }
         }
     }
     DefSubclassProc(h, m, wp, lp)
@@ -1339,7 +1439,7 @@ pub unsafe fn paint_status(h: HWND) {
                 let Some(r) = usize::try_from(i).ok().and_then(|i| s.rows.get(i)) else { break };
                 if r.hdr { continue; }
                 n += 1;
-                if !r.dir { bytes += r.size; }
+                if r.size != SIZE_UNKNOWN { bytes += r.size; } // folders count once their size is known
             }
             let total = s.rows.iter().filter(|r| !r.hdr).count() + s.hidden.iter().map(Vec::len).sum::<usize>();
             (total, n, bytes, this_pc(&s.dir) && !searching())
@@ -2145,5 +2245,36 @@ mod column_tests {
         let w = column_widths(150, [120, 80, 60], [100, 60, 50], 100);
         assert_eq!(w, [100, 24, 15, 11]);
         assert_eq!(w.iter().sum::<i32>(), 150);
+    }
+
+    #[test]
+    fn a_drag_stops_at_the_column_minimums_and_the_neighbours_follow() {
+        let mins = [200, 130, 90, 70];
+        // all detail columns are at their minimums: Name cannot grow
+        assert_eq!(resized([500, 130, 90, 70], mins, 0, 520), None);
+        // Name shrinks toward its minimum and Date modified takes the room
+        assert_eq!(resized([500, 130, 90, 70], mins, 0, 450), Some([450, 180, 90, 70]));
+        assert_eq!(resized([500, 130, 90, 70], mins, 0, 100), Some([200, 430, 90, 70]));
+        // Date modified is at its minimum already: a drag left changes nothing
+        assert_eq!(resized([500, 130, 90, 70], mins, 1, 100), None);
+        // Name grows: Date modified shrinks first, then Type, then Size, and the drag stops
+        assert_eq!(resized([500, 200, 150, 100], mins, 0, 600), Some([600, 130, 120, 100]));
+        assert_eq!(resized([500, 200, 150, 100], mins, 0, 700), Some([660, 130, 90, 70]));
+        // Date modified grows: Type gives the room; Type grows: Size gives it; Size is the last column
+        assert_eq!(resized([500, 200, 150, 100], mins, 1, 250), Some([500, 250, 100, 100]));
+        assert_eq!(resized([500, 200, 150, 100], mins, 2, 300), Some([500, 200, 180, 70]));
+        assert_eq!(resized([500, 200, 150, 100], mins, 2, 400), Some([500, 200, 180, 70]));
+        assert_eq!(resized([500, 200, 150, 100], mins, 3, 300), None);
+        // a shrink below the minimum stops at the minimum and gives the rest to the next column
+        assert_eq!(resized([500, 200, 150, 100], mins, 1, 50), Some([500, 130, 220, 100]));
+        // whatever the drag, the four widths still sum to the list width
+        for k in 0..3 {
+            for target in [0, 50, 100, 150, 200, 300, 500, 900] {
+                if let Some(w) = resized([500, 200, 150, 100], mins, k, target) {
+                    assert_eq!(w.iter().sum::<i32>(), 950, "drag {k} to {target}");
+                    assert!(w.iter().zip(mins).all(|(a, b)| *a >= b), "drag {k} to {target}: {w:?}");
+                }
+            }
+        }
     }
 }
