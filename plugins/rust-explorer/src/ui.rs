@@ -19,7 +19,7 @@ pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 pub const CHROME_H: i32 = 88;
 pub const STATUS_H: i32 = 26;
 pub const LIST_EDGE: i32 = 10; // the narrow right-clickable strip beside the file list
-pub const LIST_LEFT: i32 = 10; // the matching strip between the navigation pane and the list
+pub const LIST_LEFT: i32 = 14; // the strip between the navigation pane and the list, in the list's own colour
 pub const WM_UI: u32 = WM_APP + 4; // chrome -> window: wp = action (see Hit), lp = tab index
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 
@@ -1269,12 +1269,19 @@ pub unsafe fn paint_status(h: HWND) {
     let (top, bottom) = (sc(CHROME_H), cr.bottom - sc(STATUS_H));
     let nw = if cr.right > sc(760) { sc(NAV_W) } else { 0 };
     if bottom > top {
-        for g in [rc(nw, top, nw + sc(LIST_LEFT), bottom), rc(cr.right - sc(LIST_EDGE), top, cr.right, bottom)] {
-            if g.right <= g.left { continue; }
+        // the left margin is part of the list's inside: the same colour as the list body
+        let lg = rc(nw, top, nw + sc(LIST_LEFT), bottom);
+        if lg.right > lg.left {
+            let b = CreateSolidBrush(listbg());
+            FillRect(dc, &lg, b);
+            DeleteObject(b);
+        }
+        let rg = rc(cr.right - sc(LIST_EDGE), top, cr.right, bottom);
+        if rg.right > rg.left {
             let gb = CreateSolidBrush(pal().bg);
-            FillRect(dc, &g, gb);
+            FillRect(dc, &rg, gb);
             DeleteObject(gb);
-            winrust_common::style::backdrop(dc, g, sc(100) as f32 / 100.0);
+            winrust_common::style::backdrop(dc, rg, sc(100) as f32 / 100.0);
         }
     }
     let strip = rc(0, cr.bottom - sc(STATUS_H), cr.right, cr.bottom);
