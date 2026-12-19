@@ -173,10 +173,12 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
     // A column of nineteen equal rows is read from the top every time; each family is a submenu now.
     let disk = env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"winrust-disk\wiztree.exe")).filter(|p| p.is_file());
     let paste_lbl = t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴", es: "Pegar", de: "Einfügen", fr: "Coller", tr: "Yapıştır", tw: "貼上");
-    let new = CreatePopupMenu();
-    menu::item(new, 1, "\u{E8F4}", new_folder_label(), false);
-    menu::item(new, 2, "\u{E8A5}", new_text_label(), false);
-    menu::submenu(m, "\u{E710}", new_label(), new);
+    if can_create(&cur_dir()) {
+        let new = CreatePopupMenu();
+        menu::item(new, 1, "\u{E8F4}", new_folder_label(), false);
+        menu::item(new, 2, "\u{E8A5}", new_text_label(), false);
+        menu::submenu(m, "\u{E710}", new_label(), new);
+    }
     if sh::can_paste() { menu::item(m, 3, "\u{E77F}", paste_lbl, false); } else { menu::item_off(m, 3, "\u{E77F}", paste_lbl); }
     if console_dir(&cur_dir()) {
         let term = CreatePopupMenu();

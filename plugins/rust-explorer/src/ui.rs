@@ -476,7 +476,34 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     match cd.nmcd.dwDrawStage {
         CDDS_PREPAINT => (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize,
         CDDS_POSTPAINT => {
-            if SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 0 {
+            // The Explorer list theme draws column lines in the body, but the rows painted above cover them. Paint the
+            // empty part of the body in the list colour, then draw the dividers over the whole body so they pass
+            // over the rows too, aligned with the header separators.
+            let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+            let mut hr: RECT = std::mem::zeroed();
+            let mut top = 0;
+            if !hdr.is_null() { GetClientRect(hdr, &mut hr); top = hr.bottom; }
+            let n = SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
+            let empty = n == 0;
+            let mut body_from = if empty { top } else { cr.bottom };
+            if !empty {
+                let mut last: RECT = std::mem::zeroed();
+                last.left = LVIR_BOUNDS as i32;
+                if SendMessageW(list, LVM_GETITEMRECT, n as usize - 1, &mut last as *mut _ as isize) != 0 {
+                    body_from = last.bottom.clamp(top, cr.bottom);
+                }
+            }
+            if body_from < cr.bottom {
+                let b = CreateSolidBrush(listbg());
+                FillRect(dc, &rc(0, body_from, cr.right, cr.bottom), b);
+                DeleteObject(b);
+            }
+            let mut x = 0;
+            for k in 0..4 {
+                x += SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32;
+                if x > 1 && x <= cr.right { fill(dc, rc(x - 1, top, x, cr.bottom), pal().line, 0); }
+            }
+            if empty {
                 // an empty folder says so instead of showing a blank list
                 let (f_big, f_txt) = (font(40, 400, winrust_common::style::icon_face()) as HFONT, font(14, 400, ui_face()) as HFONT);
                 SetBkMode(dc, TRANSPARENT as i32);
@@ -739,41 +766,42 @@ fn share(base: [i32; 3], total: i32) -> [i32; 3] {
     out
 }
 
-/// Column widths for a list `avail` px wide: Name takes what the other three leave; the other three keep their
-/// wanted widths while Name can stay at least `min_name`, else they shrink toward their minimums together.
+/// Column widths for a list `avail` px wide (`want` is never below `min`): Name keeps at least `min_name` while the
+/// list has that much room and takes what the other three leave; the other three keep their wanted widths while
+/// there is room, else shrink together toward their header minimums, and below that share what room is left.
 /// Rounding is settled so the four widths always sum to `avail`: the list never gets a horizontal scrollbar.
 fn column_widths(avail: i32, want: [i32; 3], min: [i32; 3], min_name: i32) -> [i32; 4] {
     let avail = avail.max(0);
-    let mut rest = want;
-    let sum: i32 = rest.iter().sum();
-    if avail - sum < min_name {
-        let floor: i32 = min.iter().sum();
-        let room = (avail - min_name).max(0);
-        if room > floor {
-            let spare = (sum - floor).max(1);
-            let take = room - floor;
-            for k in 0..3 {
-                let extra = (rest[k] - min[k]).max(0);
-                rest[k] = min[k] + (extra * take + spare / 2) / spare;
-            }
-            // rounding can leave the three a pixel over (or under) their room: move that pixel to a column with room
-            let mut diff = room - rest.iter().sum::<i32>();
-            while diff != 0 {
-                let step = diff.signum();
-                let Some(k) = (0..3).find(|&k| if step > 0 { rest[k] < want[k] } else { rest[k] > min[k] }) else { break };
-                rest[k] += step;
-                diff -= step;
-            }
-        } else if avail >= floor {
-            rest = min;
-        } else {
-            // narrower than the three headers: Name keeps what it can and the headers share the rest
-            let name = avail.min(min_name);
-            rest = share(min, avail - name);
-            return [avail - rest.iter().sum::<i32>(), rest[0], rest[1], rest[2]];
+    let sum: i32 = want.iter().sum();
+    let (name, room) = if avail - sum >= min_name {
+        (avail - sum, sum)
+    } else if avail >= min_name {
+        (min_name, avail - min_name)
+    } else {
+        (avail, 0)
+    };
+    let floor: i32 = min.iter().sum();
+    let rest = if room >= sum {
+        want
+    } else if room >= floor {
+        let spare = sum - floor;
+        let take = room - floor;
+        let mut r = [0i32; 3];
+        for k in 0..3 {
+            r[k] = min[k] + ((want[k] - min[k]) * take + spare / 2) / spare;
         }
-    }
-    let name = (avail - rest.iter().sum::<i32>()).max(0);
+        // rounding can leave the three a pixel over (or under) their room: move that pixel to a column with room
+        let mut diff = room - r.iter().sum::<i32>();
+        while diff != 0 {
+            let step = diff.signum();
+            let Some(k) = (0..3).find(|&k| if step > 0 { r[k] < want[k] } else { r[k] > min[k] }) else { break };
+            r[k] += step;
+            diff -= step;
+        }
+        r
+    } else {
+        share(min, room)
+    };
     [name, rest[0], rest[1], rest[2]]
 }
 
@@ -791,6 +819,7 @@ pub unsafe fn fit_columns(list: HWND) {
 pub unsafe fn fit_browser_columns(list: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
+    if cr.right <= 0 { return; } // not sized yet: the columns wait for the first WM_SIZE
     let (mut want, mut min) = (COL_W.with(|c| c.get()), COL_MIN.with(|c| c.get()));
     if want == [0; 3] {
         want = [1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
@@ -809,8 +838,10 @@ pub unsafe fn measure_columns(list: HWND) {
     let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
     if hdr.is_null() { return; }
     let dc = GetDC(list);
-    let (f_head, f_bold, f_det) = (font(13, 400, ui_face()) as HFONT, font(13, 600, ui_face()) as HFONT, font(13, 400, ui_face()) as HFONT);
-    let sorted = SORT_COL.load(Relaxed).min(3);
+    let (f_reg, f_bold) = (font(13, 400, ui_face()) as HFONT, font(13, 600, ui_face()) as HFONT);
+    let search = searching();
+    let drives = ST.with_borrow(|st| this_pc(&st.dir)) && !search;
+    let sorted = if drives { 4 } else { SORT_COL.load(Relaxed).min(3) }; // This PC draws no sort arrow
     let mut min = [0i32; 3];
     for (k, m) in min.iter_mut().enumerate() {
         let i = k + 1;
@@ -822,19 +853,17 @@ pub unsafe fn measure_columns(list: HWND) {
         SendMessageW(hdr, HDM_GETITEMW, i, &mut it as *mut _ as isize);
         let mut label = wstr(buf.as_ptr());
         if sorted == i { label.push_str(if SORT_ASC.load(Relaxed) { "  \u{2191}" } else { "  \u{2193}" }); }
-        let old = SelectObject(dc, if sorted == i { f_bold } else { f_head } as HGDIOBJ);
+        let old = SelectObject(dc, if sorted == i { f_bold } else { f_reg } as HGDIOBJ);
         *m = label_width(dc, &label) + sc(22);
         SelectObject(dc, old);
     }
     let mut want = min;
-    let old = SelectObject(dc, f_det as HGDIOBJ);
+    let old = SelectObject(dc, f_reg as HGDIOBJ);
     let mut fit = |k: usize, s: &str, pad: i32| {
-        let w = label_width(dc, s) + sc(pad);
-        want[k] = want[k].max(w.min(sc(280).max(min[k])));
+        let width = label_width(dc, s) + sc(pad);
+        want[k] = want[k].max(width.min(sc(280)));
     };
     ST.with_borrow(|st| {
-        let drives = this_pc(&st.dir) && !searching();
-        let search = searching();
         for r in st.rows.iter().filter(|r| !r.hdr).take(2000) {
             if drives {
                 fit(0, &drive_text(&r.name, 1), 18);
@@ -852,7 +881,7 @@ pub unsafe fn measure_columns(list: HWND) {
     });
     SelectObject(dc, old);
     ReleaseDC(list, dc);
-    for f in [f_head, f_bold, f_det] { DeleteObject(f as HGDIOBJ); }
+    for f in [f_reg, f_bold] { DeleteObject(f as HGDIOBJ); }
     COL_MIN.set(min);
     COL_W.set(want);
     fit_browser_columns(list);
@@ -1269,12 +1298,23 @@ pub unsafe fn paint_status(h: HWND) {
     let (top, bottom) = (sc(CHROME_H), cr.bottom - sc(STATUS_H));
     let nw = if cr.right > sc(760) { sc(NAV_W) } else { 0 };
     if bottom > top {
-        // the left margin is part of the list's inside: the same colour as the list body
+        // the left margin is part of the list's inside: the same colour as the list body, and beside the column
+        // header the same as the header bar, so the header runs on to the navigation pane without a notch
         let lg = rc(nw, top, nw + sc(LIST_LEFT), bottom);
         if lg.right > lg.left {
             let b = CreateSolidBrush(listbg());
             FillRect(dc, &lg, b);
             DeleteObject(b);
+            let list = ST.with(|c| c.try_borrow().ok().map_or(ptr::null_mut(), |s| s.list));
+            let hdr: HWND = if list.is_null() { ptr::null_mut() } else { SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND };
+            let mut hr: RECT = std::mem::zeroed();
+            if !hdr.is_null() && IsWindowVisible(hdr) != 0 && GetClientRect(hdr, &mut hr) != 0 && hr.bottom > 0 {
+                let hg = rc(nw, top, nw + sc(LIST_LEFT), (top + hr.bottom).min(bottom));
+                let b = CreateSolidBrush(pal().bg);
+                FillRect(dc, &hg, b);
+                DeleteObject(b);
+                winrust_common::style::backdrop(dc, hg, sc(100) as f32 / 100.0);
+            }
         }
         let rg = rc(cr.right - sc(LIST_EDGE), top, cr.right, bottom);
         if rg.right > rg.left {
@@ -2094,11 +2134,14 @@ mod column_tests {
         let w = column_widths(411, [101, 61, 50], [100, 60, 50], 200);
         assert_eq!(w, [200, 100, 61, 50]);
         assert_eq!(w.iter().sum::<i32>(), 411, "rounding never makes the columns wider than the list");
-        // narrower than Name plus the headers: Name gives way, the widths still sum to the list
+        // narrower than Name plus the headers: Name keeps its minimum, the headers share the room left
         let w = column_widths(300, [120, 80, 60], [100, 60, 50], 200);
-        assert_eq!(w, [90, 100, 60, 50]);
+        assert_eq!(w, [200, 48, 29, 23]);
         assert_eq!(w.iter().sum::<i32>(), 300);
-        // narrower than the headers too: Name keeps what it can, the headers share the rest
+        // narrower than Name itself: Name takes the whole list
+        let w = column_widths(150, [120, 80, 60], [100, 60, 50], 200);
+        assert_eq!(w, [150, 0, 0, 0]);
+        // room left for Name below its minimum: Name keeps that room, the headers share the rest
         let w = column_widths(150, [120, 80, 60], [100, 60, 50], 100);
         assert_eq!(w, [100, 24, 15, 11]);
         assert_eq!(w.iter().sum::<i32>(), 150);
