@@ -380,8 +380,9 @@ unsafe fn list_menu(h: HWND, i: isize, at: POINT) {
         if let Some(drive) = drive_at(i) {
             let menu = CreatePopupMenu();
             menu::item(menu, 1, "\u{E838}", t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기"), false);
+            menu::item(menu, 3, "\u{E8A7}", open_tab_label(), false);
             menu::item(menu, 2, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性", es: "Propiedades", de: "Eigenschaften", fr: "Propriétés", tr: "Özellikler", tw: "內容"), false);
-            match menu::track(h, menu) { 1 => load(h, drive), 2 => properties(&drive), _ => {} }
+            match menu::track(h, menu) { 1 => load(h, drive), 3 => tab_open(drive), 2 => properties(&drive), _ => {} }
         } else { bg_menu(h, Some(at)); }
         return;
     }
