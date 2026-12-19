@@ -81,9 +81,9 @@ pub(super) fn search(h: HWND, q: &str) {
         if st.grouped_icons { st.list = st.main_list; st.grouped_icons = false; st.hidden = std::array::from_fn(|_| Vec::new()); }
         st.rows = rows; st.list
     });
+    reset_thumbs(); // before list_view can ask for pictures of the new rows
     list_view(list, false);
     unsafe { ui::measure_columns(list, false) };
-    reset_thumbs();
     put(list, LVM_DELETEALLITEMS, 0, 0);
     put(list, LVM_SETITEMCOUNT, n, 0);
 }

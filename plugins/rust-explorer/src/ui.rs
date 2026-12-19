@@ -18,8 +18,7 @@ pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 
 pub const CHROME_H: i32 = 88;
 pub const STATUS_H: i32 = 26;
-pub const LIST_EDGE: i32 = 14; // the right-clickable strip beside the file list, in the list's own colour
-pub const LIST_LEFT: i32 = 14; // the matching strip between the navigation pane and the list
+const LIST_MARGIN: i32 = 14; // before Name and after Size, inside the scrollbar
 pub const WM_UI: u32 = WM_APP + 4; // chrome -> window: wp = action (see Hit), lp = tab index
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 
@@ -220,8 +219,7 @@ pub fn style_browser_list(list: HWND, edit: HWND) {
 /// The column dividers are dragged here, not by the header itself: the header's own drag draws a tracking line and
 /// sets the widths too, which ghosts on fast moves. The header's own hit test (HDM_HITTEST) says what is a divider,
 /// so no press on a divider, however close to it, falls through to the header; a drag moves the divider right of
-/// column `k` through `resize_column`; the right edge of the last column does not move, so the columns always fill
-/// the list.
+/// column `k` through `resize_column`; the right edge of the last column stays put, before the margin.
 unsafe extern "system" fn hdr_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match m {
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
@@ -276,6 +274,32 @@ fn style_list_with_font(list: HWND, body: isize) {
 }
 
 pub const ROW_H: i32 = 36;
+
+/// A fresh empty 32-bit image list for pictures `cx` by `cy` pixels.
+unsafe fn new_picture_list(cx: i32, cy: i32) -> isize {
+    ImageList_Create(cx.max(1), cy.max(1), ILC_COLOR32, 64, 64) as isize
+}
+
+/// Gives both browser lists fresh, empty thumbnail image lists at `px` pixels. A list view takes its cell size from
+/// the image list it is given; resizing the attached list in place left the old cell size, so after Ctrl+wheel no
+/// picture could be added and only labels stayed. Returns false when a list cannot be made.
+pub unsafe fn resize_thumbnail_lists(px: i32) -> bool {
+    let (list, glist, ghiml) = ST.with_borrow(|st| (st.main_list, st.glist, st.ghiml));
+    let himl = new_picture_list(px, px);
+    if himl == 0 || list.is_null() { return false; }
+    let old = SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl);
+    if old != 0 && old != himl { ImageList_Destroy(old as _); }
+    ST.with_borrow_mut(|st| st.himl = himl);
+    if ghiml != 0 && !glist.is_null() {
+        let g = new_picture_list(px, px + sc(GROUP_HEAD_PAD));
+        if g != 0 {
+            SendMessageW(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, g);
+            ImageList_Destroy(ghiml as _);
+            ST.with_borrow_mut(|st| st.ghiml = g);
+        }
+    }
+    true
+}
 
 /// Details rows get ROW_H tall through an empty 1 px wide state image list (a row is as tall as its tallest image).
 /// The thumbnail view instead gets icon cells sized by `thumb_spacing`, which always leaves room for two lines.
@@ -585,6 +609,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let clip = if hdr || !clipcue::any() { clipcue::NONE } else { clipcue::state(&ST.with_borrow(|st| st.dir.join(&name))) };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
+            let right = columns_right(cr.right);
             let row_r = rc(0, r.top, cr.right, r.bottom);
             let b = CreateSolidBrush(listbg());
             FillRect(dc, &row_r, b);
@@ -592,13 +617,13 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             if hdr {
                 // a date heading: a chevron (folded / unfolded) and its name in the accent colour, never highlighted
                 let folded = ST.with_borrow(|st| (st.collapsed >> (grp.clamp(0, 7) as u8)) & 1 != 0);
-                draw_group_heading(dc, rc(r.left, r.top, cr.right, r.bottom), &name[1..], folded, ROWHOT.get() == i as isize);
+                draw_group_heading(dc, rc(r.left, r.top, right, r.bottom), &name[1..], folded, ROWHOT.get() == i as isize);
                 return CDRF_SKIPDEFAULT as isize;
             }
             let sel = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32 & (LVIS_SELECTED | LVIS_DROPHILITED) != 0; // or a drag is over it
             let hot = ROWHOT.get() == i as isize;
             let focus = GetFocus() == list;
-            let pill = rc(sc(6), r.top + sc(2), cr.right - sc(6), r.bottom - sc(2));
+            let pill = rc(sc(6), r.top + sc(2), right - sc(6), r.bottom - sc(2));
             let bg = match (sel, focus) {
                 (true, true) => mix(listbg(), pal().accent, if hot { 0.26 } else { 0.20 }),
                 (true, false) => mix(listbg(), pal().text, 0.10),
@@ -651,13 +676,17 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     }
 }
 
-/// The grouped view's pictures are padded by a DPI-scaled amount, so its image list follows the DPI. Resizing drops
-/// every picture: the rows are marked to be asked for again.
+/// The grouped view's pictures are padded by a DPI-scaled amount, so its image list follows the DPI. A new list
+/// replaces the old one: the rows are marked to be asked for again.
 unsafe fn resize_group_images() {
-    let himl = ST.with_borrow(|s| s.ghiml);
+    let (list, ghiml) = ST.with_borrow(|s| (s.glist, s.ghiml));
     let (mut cx, mut cy) = (0, 0);
-    if himl == 0 || ImageList_GetIconSize(himl as _, &mut cx, &mut cy) == 0 || (cx, cy) == (thumb(), thumb() + sc(GROUP_HEAD_PAD)) { return; }
-    ImageList_SetIconSize(himl as _, thumb(), thumb() + sc(GROUP_HEAD_PAD));
+    if ghiml == 0 || ImageList_GetIconSize(ghiml as _, &mut cx, &mut cy) == 0 || (cx, cy) == (thumb(), thumb() + sc(GROUP_HEAD_PAD)) { return; }
+    let g = new_picture_list(thumb(), thumb() + sc(GROUP_HEAD_PAD));
+    if g == 0 || list.is_null() { return; }
+    SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, g);
+    ImageList_Destroy(ghiml as _);
+    ST.with_borrow_mut(|s| s.ghiml = g);
     reset_thumbs();
     ST.with_borrow_mut(|s| s.rows.iter_mut().for_each(|r| r.thumb = -2));
 }
@@ -728,7 +757,7 @@ unsafe fn icon_heading_bands(list: HWND) -> Vec<(usize, RECT, bool)> {
     }
     if header_h <= 0 { header_h = sc(26); }
     HDR_H.set(header_h);
-    heading_rows(found, cr.right, cr.bottom, sc(ROW_H))
+    heading_rows(found, columns_right(cr.right), cr.bottom, sc(ROW_H))
 }
 
 /// Builds the heading rows from the groups' boxes: `found` holds (bucket, group top, folded, band bottom) in any order.
@@ -864,6 +893,9 @@ pub unsafe fn fit_columns(list: HWND) {
     SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, (cr.right - rest).max(sc(200)) as isize);
 }
 
+/// The list's client width already excludes the scrollbar. Leave the margin between it and the last divider.
+fn columns_right(client_width: i32) -> i32 { (client_width - sc(LIST_MARGIN)).max(0) }
+
 /// Fits the browser list's columns to its width: Name takes what the other three leave; the other three never get
 /// narrower than the header and widest value they must show, and the user can make them wider by dragging.
 pub unsafe fn fit_browser_columns(list: HWND) {
@@ -875,7 +907,7 @@ pub unsafe fn fit_browser_columns(list: HWND) {
         want = [1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
         min = want;
     }
-    let widths = column_widths(cr.right, want, min, sc(200));
+    let widths = column_widths(columns_right(cr.right), want, min, sc(200));
     let cur: [i32; 4] = [0, 1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
     if widths == cur { return; }
     // all changed widths at once, then one complete repaint: a drag or a folder-size arrival never paints a column
@@ -893,7 +925,7 @@ pub unsafe fn fit_browser_columns(list: HWND) {
 /// Column widths after the user drags the divider right of column `k` to `target` px. A column never goes below
 /// its minimum; a growing column takes the room from the columns to its right, which stop at their minimums (the
 /// divider stops there); a shrinking column gives the freed room to the column right of the divider. The four
-/// widths keep summing to the list width. None = nothing changes.
+/// widths keep the same total. None = nothing changes.
 fn resized(cur: [i32; 4], mins: [i32; 4], k: usize, target: i32) -> Option<[i32; 4]> {
     if k >= 3 { return None; }
     let old = cur[k];
@@ -922,7 +954,7 @@ unsafe fn columns_resizable(list: HWND) -> bool {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
     let min = COL_MIN.with(|c| c.get());
-    min != [0; 3] && cr.right >= sc(200) + min.iter().sum::<i32>()
+    min != [0; 3] && columns_right(cr.right) >= sc(200) + min.iter().sum::<i32>()
 }
 
 /// Applies a divider drag on the list: column `k` goes to `target` px within the limits (see `resized`).
@@ -932,7 +964,7 @@ pub unsafe fn resize_column(list: HWND, k: usize, target: i32) {
     GetClientRect(list, &mut cr);
     let min_name = sc(200);
     let (want, min) = (COL_W.with(|c| c.get()), COL_MIN.with(|c| c.get()));
-    let cur = column_widths(cr.right, want, min, min_name);
+    let cur = column_widths(columns_right(cr.right), want, min, min_name);
     let mins = [min_name, min[0], min[1], min[2]];
     if let Some(next) = resized(cur, mins, k, target) {
         COL_W.set([next[1], next[2], next[3]]);
@@ -1047,6 +1079,20 @@ unsafe fn redraw_row(list: HWND, i: isize) {
 /// Column header, drawn by hand: bar colour, white / dim title, a sort arrow on the sorted column. The header reports its
 /// custom draw to its parent, the list, so the hook sits on the list.
 unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if matches!(m, LVM_SETITEMCOUNT | WM_NCHITTEST) && ST.with(|c| c.try_borrow().is_ok_and(|s| s.main_list == h || s.glist == h)) {
+        let result = DefSubclassProc(h, m, wp, lp);
+        if m == LVM_SETITEMCOUNT {
+            if SendMessageW(h, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize { fit_browser_columns(h); } // the new row count may have added or removed the scrollbar
+        } else if result == HTCLIENT as isize {
+            // Pass the right margin through to the folder menu on the window, in details and both icon views.
+            let mut pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+            ScreenToClient(h, &mut pt);
+            let mut cr: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut cr);
+            if pt.x >= columns_right(cr.right) { return HTTRANSPARENT as isize; }
+        }
+        return result;
+    }
     if m == WM_CTLCOLOREDIT {
         let dc = wp as HDC;
         SetTextColor(dc, pal().text);
@@ -1423,31 +1469,20 @@ pub unsafe fn paint_status(h: HWND) {
     let dc = BeginPaint(h, &mut ps);
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);
-    // the margins beside the list belong to the window, not the list: right-clicking them opens the folder's menu
+    // The window paints the left margin. The list and its header paint the right one, before the scrollbar.
     let (top, bottom) = (sc(CHROME_H), cr.bottom - sc(STATUS_H));
     let nw = if cr.right > sc(760) { sc(NAV_W) } else { 0 };
     if bottom > top {
-        // both margins are part of the list's inside: the same colour as the list body, and beside the column
-        // header the same as the header bar, so the header runs on to the pane and the window edge without a notch
+        let right = nw + sc(LIST_MARGIN);
+        fill(dc, rc(nw, top, right, bottom), listbg(), 0);
         let list = ST.with(|c| c.try_borrow().ok().map_or(ptr::null_mut(), |s| s.list));
         let hdr: HWND = if list.is_null() { ptr::null_mut() } else { SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND };
         let mut hr: RECT = std::mem::zeroed();
-        let header_h = if !hdr.is_null() && IsWindowVisible(hdr) != 0 && GetClientRect(hdr, &mut hr) != 0 { hr.bottom.max(0) } else { 0 };
-        let margin = |r: RECT| unsafe {
-            if r.right <= r.left { return; }
-            let b = CreateSolidBrush(listbg());
-            FillRect(dc, &r, b);
-            DeleteObject(b);
-            if header_h > 0 {
-                let hg = rc(r.left, top, r.right, (top + header_h).min(bottom));
-                let b = CreateSolidBrush(pal().bg);
-                FillRect(dc, &hg, b);
-                DeleteObject(b);
-                winrust_common::style::backdrop(dc, hg, sc(100) as f32 / 100.0);
-            }
-        };
-        margin(rc(nw, top, nw + sc(LIST_LEFT), bottom));
-        margin(rc(cr.right - sc(LIST_EDGE), top, cr.right, bottom));
+        if !hdr.is_null() && IsWindowVisible(hdr) != 0 && GetClientRect(hdr, &mut hr) != 0 && hr.bottom > 0 {
+            let hg = rc(nw, top, right, (top + hr.bottom).min(bottom));
+            fill(dc, hg, pal().bg, 0);
+            winrust_common::style::backdrop(dc, hg, sc(100) as f32 / 100.0);
+        }
     }
     let strip = rc(0, cr.bottom - sc(STATUS_H), cr.right, cr.bottom);
     let bg = CreateSolidBrush(pal().bg);
@@ -1839,8 +1874,8 @@ pub unsafe fn layout_children(cw: i32, ch: i32) {
     let h = (ch - top - status).max(0);
     MoveWindow(chrome, 0, 0, cw, top, 1);
     MoveWindow(nav, 0, top, nw, h, 1);
-    let lx = nw + sc(LIST_LEFT);
-    let lw = (cw - lx - sc(LIST_EDGE)).max(0); // leave the matching right-clickable margin beside the list
+    let lx = nw + sc(LIST_MARGIN);
+    let lw = (cw - lx).max(0); // the list's scrollbar sits at the window edge
     if !main_list.is_null() {
         MoveWindow(main_list, lx, top, lw, h, 1);
         fit_browser_columns(main_list);
