@@ -252,6 +252,42 @@ pub(super) fn sort_and_regroup(st: &mut State, col: usize, asc: bool) -> usize {
     st.rows.len()
 }
 
+/// The list is sorted by Size and folder sizes keep arriving: sort again, with the selection and the focus kept on
+/// the same items (by name), so the chosen rows stay chosen when they move. The rows of folded date groups take
+/// part too (they are in `hidden`). Nothing to do in the thumbnail views, where sizes are not listed.
+pub(super) fn resort_by_size(list: HWND) {
+    if ST.with_borrow(|st| st.thumbs || st.grouped_icons) { return; }
+    if unsafe { SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) } != 0 { return; } // a name box is open: its row must not move
+    let (sel, focus, asc) = ST.with_borrow(|st| {
+        let mut sel: Vec<String> = Vec::new();
+        let mut i = -1isize;
+        loop {
+            i = put(st.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            let Some(r) = usize::try_from(i).ok().and_then(|i| st.rows.get(i)) else { break };
+            if !r.hdr && !sel.contains(&r.name) { sel.push(r.name.clone()); }
+        }
+        let fi = put(st.list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
+        let focus = usize::try_from(fi).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| r.name.clone());
+        (sel, focus, SORT_ASC.load(Relaxed))
+    });
+    let mut item: LVITEMW = unsafe { std::mem::zeroed() };
+    item.stateMask = LVIS_SELECTED | LVIS_FOCUSED; // the old indices hold other rows now
+    put(list, LVM_SETITEMSTATE, usize::MAX, &item as *const _ as isize);
+    let n = ST.with_borrow_mut(|st| sort_and_regroup(st, 3, asc));
+    if n == 0 { return; }
+    ST.with_borrow(|st| {
+        for (i, r) in st.rows.iter().enumerate() {
+            let state = (if !r.hdr && sel.contains(&r.name) { LVIS_SELECTED } else { 0 })
+                | (if !r.hdr && focus.as_deref() == Some(r.name.as_str()) { LVIS_FOCUSED } else { 0 });
+            if state == 0 { continue; }
+            item.stateMask = state;
+            item.state = state;
+            put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
+        }
+    });
+    put(list, LVM_REDRAWITEMS, 0, n as isize - 1);
+}
+
 /// Explorer's "Type" column in short form: "File folder", "TXT file", "File".
 pub(super) fn type_text(name: &str, dir: bool) -> String {
     if dir { return t!("Папка с файлами", "File folder", ja: "ファイル フォルダー", pt: "Pasta de arquivos", zh: "文件夹", es: "Carpeta de archivos", de: "Dateiordner", fr: "Dossier", tr: "Dosya klasörü", tw: "檔案資料夾").into(); }

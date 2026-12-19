@@ -183,39 +183,43 @@ fn tree_size(p: &Path, stale: impl Fn() -> bool, budget: &mut usize) -> Option<u
     Some(n)
 }
 
-/// Fills the Size column of the folders in `dir` in the background, one folder at a time; a new listing stops it.
-/// shortcut: walks with read_dir (no MFT, no cache); a drive root or spinning HDD is skipped so navigating folders
-/// does not saturate mechanical disks with recursive seeks.
+/// Fills the Size column of the folders in `dir` in the background with a few walkers; a new listing stops them.
+/// A single walker would hold up every folder after a huge one (WinSxS, System32). Shortcut: walks with read_dir
+/// (no MFT, no cache); a drive root or spinning HDD is skipped so navigating folders does not saturate mechanical
+/// disks with recursive seeks.
 pub(super) fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<String>) {
     if desk() || dir.parent().is_none() || names.is_empty() || this_pc(&dir) || sh::is_portable(&dir)
         || dir.to_string_lossy().starts_with(r"\\") { return; }
-    static DIRSIZE_TX: std::sync::OnceLock<std::sync::mpsc::Sender<(u32, usize, PathBuf, Vec<String>)>> = std::sync::OnceLock::new();
+    static DIRSIZE_TX: std::sync::OnceLock<std::sync::mpsc::Sender<(u32, usize, PathBuf, String)>> = std::sync::OnceLock::new();
     let tx = DIRSIZE_TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<(u32, usize, PathBuf, Vec<String>)>();
-        std::thread::spawn(move || {
-            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
-            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
-            for (era, hw, dir, names) in rx {
-                let stale = || GEN.load(Relaxed) != era;
-                if stale() { continue; }
-                // Probing the volume can block. Keep it off the UI thread.
-                if jobs::seek_penalty(&dir) { continue; }
-                let mut budget = 32;
-                for name in names {
-                    if stale() { break; }
-                    let Some(n) = tree_size(&dir.join(&name), stale, &mut budget) else { continue };
-                    if stale() { break; }
+        let (tx, rx) = std::sync::mpsc::channel::<(u32, usize, PathBuf, String)>(); // one folder per job
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx)); // the walkers take jobs from the one queue
+        for _ in 0..4 {
+            let rx = rx.clone();
+            std::thread::spawn(move || {
+                use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+                loop {
+                    let next = match rx.lock() { Ok(g) => g.recv(), Err(_) => break };
+                    let Ok((era, hw, dir, name)) = next else { break };
+                    let stale = || GEN.load(Relaxed) != era;
+                    if stale() { continue; }
+                    // Probing the volume can block. Keep it off the UI thread.
+                    if jobs::seek_penalty(&dir) { continue; }
+                    let mut budget = 32;
+                    let Some(n) = tree_size(&dir.join(name.as_str()), stale, &mut budget) else { continue };
+                    if stale() { continue; }
                     let reply = Box::into_raw(Box::new((era, name, n)));
                     if unsafe { PostMessageW(hw as HWND, WM_DIRSIZE, reply as usize, 0) } == 0 {
                         unsafe { drop(Box::from_raw(reply)) };
-                        break;
                     }
                 }
-            }
-        });
+            });
+        }
         tx
     });
-    let _ = tx.send((GEN.load(Relaxed), h as usize, dir, names));
+    let era = GEN.load(Relaxed);
+    for name in names { let _ = tx.send((era, h as usize, dir.clone(), name)); }
 }
 
 #[test]

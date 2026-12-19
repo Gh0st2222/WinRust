@@ -83,7 +83,7 @@ thread_local! {
     static NEW_W: Cell<i32> = const { Cell::new(0) }; // width of the New button at this DPI and font
     static COL_W: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // current widths of Date modified, Type, Size (0: not measured yet)
     static COL_MIN: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // their smallest widths: the header and the widest value must fit
-    static COLFIT: Cell<bool> = const { Cell::new(false) }; // the code sets a column width: not a user drag
+    static COLDIM: Cell<Option<(usize, i32)>> = const { Cell::new(None) }; // divider drag: column and its left edge
 }
 
 pub fn init_scale() {
@@ -210,7 +210,61 @@ pub fn style_list(list: HWND) {
 pub fn style_browser_list(list: HWND, edit: HWND) {
     let (body, _) = list_fonts();
     style_list_with_font(list, body);
-    unsafe { SendMessageW(edit, WM_SETFONT, body as usize, 1); }
+    unsafe {
+        SendMessageW(edit, WM_SETFONT, body as usize, 1);
+        let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+        if !hdr.is_null() { SetWindowSubclass(hdr, Some(hdr_sub), 2, 0); } // divider drags go through `resize_column`
+    }
+}
+
+/// The column dividers are dragged here, not by the header itself: the header's own drag draws a tracking line and
+/// sets the widths too, which ghosts on fast moves. A drag moves the divider right of column `k` through
+/// `resize_column`; the right edge of the last column does not move, so the columns always fill the list.
+unsafe extern "system" fn hdr_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    match m {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            let mut cr: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut cr);
+            if y >= 0 && y < cr.bottom {
+                let list = GetParent(h);
+                let mut left = 0;
+                let mut hit = None;
+                for k in 0..4 {
+                    let w = SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32;
+                    left += w;
+                    if (x - left).abs() <= sc(4) { hit = Some((k, left - w)); break; }
+                }
+                if let Some((k, kleft)) = hit {
+                    if k < 3 && m == WM_LBUTTONDOWN && columns_resizable(list) {
+                        COLDIM.set(Some((k, kleft)));
+                        SetCapture(h);
+                    }
+                    return 0; // a divider: the header itself must not start a drag
+                }
+            }
+        }
+        WM_MOUSEMOVE => {
+            if let Some((k, kleft)) = COLDIM.get() {
+                resize_column(GetParent(h), k, (lp & 0xFFFF) as i16 as i32 - kleft);
+                SetCursor(LoadCursorW(ptr::null_mut(), IDC_SIZEWE));
+                return 0;
+            }
+        }
+        WM_LBUTTONUP => {
+            if COLDIM.replace(None).is_some() {
+                ReleaseCapture();
+                return 0;
+            }
+        }
+        WM_CAPTURECHANGED => { COLDIM.set(None); }
+        WM_SETCURSOR if COLDIM.get().is_some() => {
+            SetCursor(LoadCursorW(ptr::null_mut(), IDC_SIZEWE));
+            return 1;
+        }
+        _ => {}
+    }
+    DefSubclassProc(h, m, wp, lp)
 }
 
 fn style_list_with_font(list: HWND, body: isize) {
@@ -219,7 +273,6 @@ fn style_list_with_font(list: HWND, body: isize) {
         SetWindowTheme(list, w(if light { "Explorer" } else { "DarkMode_Explorer" }).as_ptr(), ptr::null());
         let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
         SetWindowTheme(hdr, w(if light { "ItemsView" } else { "DarkMode_ItemsView" }).as_ptr(), ptr::null());
-        SetWindowLongPtrW(hdr, GWL_STYLE, GetWindowLongPtrW(hdr, GWL_STYLE) | HDS_FULLDRAG as isize); // live column drag
         for (m, c) in [(LVM_SETBKCOLOR, listbg()), (LVM_SETTEXTBKCOLOR, listbg()), (LVM_SETTEXTCOLOR, pal().text)] { SendMessageW(list, m, 0, c as isize); }
         SendMessageW(list, WM_SETFONT, body as usize, 1);
         row_height(list, SendMessageW(list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize);
@@ -594,7 +647,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             text(dc, &kind, rc(x[2] + sc(10), r.top, x[3] - sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
             if drives || size != SIZE_UNKNOWN { // folders show their size once the background walk has found it
                 let capacity = if drives { drive_text(&name, 3) } else { size_text(size) };
-                text(dc, &capacity, rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT);
+                text(dc, &capacity, rc(x[3] + sc(10), r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT);
             }
             SelectObject(dc, of);
             CDRF_SKIPDEFAULT as isize
@@ -808,19 +861,12 @@ fn column_widths(avail: i32, want: [i32; 3], min: [i32; 3], min_name: i32) -> [i
     [name, rest[0], rest[1], rest[2]]
 }
 
-/// Sets one column width from code; the header's drag notifications are ignored for the change.
-unsafe fn set_column_width(list: HWND, i: usize, w: i32) {
-    let prev = COLFIT.replace(true);
-    SendMessageW(list, LVM_SETCOLUMNWIDTH, i, w as isize);
-    COLFIT.set(prev);
-}
-
 /// Name column takes what the other three leave, so the list never needs a horizontal scrollbar (Recycle Bin).
 pub unsafe fn fit_columns(list: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
     let rest: i32 = (1..4).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).sum();
-    set_column_width(list, 0, (cr.right - rest).max(sc(200)));
+    SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, (cr.right - rest).max(sc(200)) as isize);
 }
 
 /// Fits the browser list's columns to its width: Name takes what the other three leave; the other three never get
@@ -840,7 +886,7 @@ pub unsafe fn fit_browser_columns(list: HWND) {
     let mut order = [0usize, 1, 2, 3];
     order.sort_by_key(|&k| widths[k] > cur[k]);
     for k in order {
-        if widths[k] != cur[k] { set_column_width(list, k, widths[k]); }
+        if widths[k] != cur[k] { SendMessageW(list, LVM_SETCOLUMNWIDTH, k, widths[k] as isize); }
     }
 }
 
@@ -931,14 +977,14 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
             if drives {
                 fit(0, &drive_text(&r.name, 1), 18);
                 fit(1, &drive_text(&r.name, 2), 18);
-                fit(2, &drive_text(&r.name, 3), 14);
+                fit(2, &drive_text(&r.name, 3), 24);
             } else {
                 fit(0, &friendly_date(r.time), 18);
                 let kind = if search && Path::new(&r.name).is_absolute() {
                     Path::new(&r.name).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned())
                 } else { type_text(&r.name, r.dir) };
                 fit(1, &kind, 18);
-                if r.size != SIZE_UNKNOWN { fit(2, &size_text(r.size), 14); }
+                if r.size != SIZE_UNKNOWN { fit(2, &size_text(r.size), 24); }
             }
         }
     });
@@ -958,7 +1004,7 @@ pub unsafe fn folder_size_fits(list: HWND, size: u64) {
     let dc = GetDC(list);
     let f = font(13, 400, ui_face()) as HFONT;
     let old = SelectObject(dc, f as HGDIOBJ);
-    let width = (label_width(dc, &size_text(size)) + sc(14)).min(sc(280));
+    let width = (label_width(dc, &size_text(size)) + sc(24)).min(sc(280));
     SelectObject(dc, old);
     DeleteObject(f as HGDIOBJ);
     ReleaseDC(list, dc);
@@ -1084,21 +1130,6 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
                 }
                 _ => 0,
             };
-        }
-        let code = nm.hdr.code;
-        if nm.hdr.hwndFrom == hdr && !COLFIT.get() {
-            let nh = &*(lp as *const NMHEADERW);
-            if code == HDN_BEGINTRACKW {
-                // the right edge of the last column has no column to take room from; a too narrow list cannot resize
-                return (nh.iItem >= 3 || !columns_resizable(h)) as isize;
-            }
-            if code == HDN_ITEMCHANGINGW || code == HDN_TRACKW || code == HDN_ENDTRACKW {
-                if !nh.pitem.is_null() {
-                    let item = &*nh.pitem;
-                    if item.mask & HDI_WIDTH != 0 && (0..3).contains(&nh.iItem) { resize_column(h, nh.iItem as usize, item.cxy); }
-                }
-                if code == HDN_ITEMCHANGINGW { return 1; } // the columns were set here, not by the header
-            }
         }
     }
     DefSubclassProc(h, m, wp, lp)

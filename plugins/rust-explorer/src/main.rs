@@ -2046,7 +2046,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         (st.list, st.main_list, row)
                     });
                     if let Some(i) = row { put(list, LVM_REDRAWITEMS, i, i as isize); }
-                    if !desk() { ui::folder_size_fits(main, n); }
+                    if !desk() && !ui::searching() {
+                        ui::folder_size_fits(main, n);
+                        // sorted by Size: sort again once the burst of sizes settles, with the same items selected
+                        if SORT_COL.load(Relaxed) == 3 { SetTimer(h, 12, 120, None); }
+                    }
                 }
                 0
             }
@@ -2118,6 +2122,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_CLIPBOARDUPDATE => { PostMessageW(h, clipcue::WM_CLIPCUE, 0, 0); 0 }
             clipcue::WM_CLIPCUE => { clipcue::refresh(); 0 }
             WM_TIMER if !desk() && wp == 11 => { refresh_if_changed(h); 0 }
+            WM_TIMER if !desk() && wp == 12 => {
+                KillTimer(h, 12);
+                if SORT_COL.load(Relaxed) == 3 { resort_by_size(ST.with_borrow(|st| st.list)); }
+                0
+            }
             // waits out a drag or an open name box
             WM_TIMER if desk() && wp == 8 => {
                 if !desk::dragging() && put(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) == 0 {
