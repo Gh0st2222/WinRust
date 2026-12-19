@@ -725,26 +725,55 @@ unsafe fn draw_dimmed(himl: isize, icon: i32, dc: HDC, x: i32, y: i32, w: i32, h
     DeleteDC(mdc);
 }
 
+/// Splits `total` px across three columns in proportion to `base`; the parts sum to `total` exactly.
+fn share(base: [i32; 3], total: i32) -> [i32; 3] {
+    let sum: i32 = base.iter().sum();
+    if sum <= 0 || total <= 0 { return [0; 3]; }
+    let mut out = base.map(|b| b * total / sum);
+    let mut left = total - out.iter().sum::<i32>();
+    for k in 0..3 {
+        if left <= 0 { break; }
+        out[k] += 1;
+        left -= 1;
+    }
+    out
+}
+
 /// Column widths for a list `avail` px wide: Name takes what the other three leave; the other three keep their
 /// wanted widths while Name can stay at least `min_name`, else they shrink toward their minimums together.
+/// Rounding is settled so the four widths always sum to `avail`: the list never gets a horizontal scrollbar.
 fn column_widths(avail: i32, want: [i32; 3], min: [i32; 3], min_name: i32) -> [i32; 4] {
+    let avail = avail.max(0);
     let mut rest = want;
     let sum: i32 = rest.iter().sum();
     if avail - sum < min_name {
         let floor: i32 = min.iter().sum();
         let room = (avail - min_name).max(0);
-        if room <= floor {
-            rest = min;
-        } else {
+        if room > floor {
             let spare = (sum - floor).max(1);
             let take = room - floor;
             for k in 0..3 {
                 let extra = (rest[k] - min[k]).max(0);
                 rest[k] = min[k] + (extra * take + spare / 2) / spare;
             }
+            // rounding can leave the three a pixel over (or under) their room: move that pixel to a column with room
+            let mut diff = room - rest.iter().sum::<i32>();
+            while diff != 0 {
+                let step = diff.signum();
+                let Some(k) = (0..3).find(|&k| if step > 0 { rest[k] < want[k] } else { rest[k] > min[k] }) else { break };
+                rest[k] += step;
+                diff -= step;
+            }
+        } else if avail >= floor {
+            rest = min;
+        } else {
+            // narrower than the three headers: Name keeps what it can and the headers share the rest
+            let name = avail.min(min_name);
+            rest = share(min, avail - name);
+            return [avail - rest.iter().sum::<i32>(), rest[0], rest[1], rest[2]];
         }
     }
-    let name = (avail - rest.iter().sum::<i32>()).max(min_name);
+    let name = (avail - rest.iter().sum::<i32>()).max(0);
     [name, rest[0], rest[1], rest[2]]
 }
 
@@ -2054,7 +2083,17 @@ mod column_tests {
         assert!(w[2] >= 60 && w[2] <= 80);
         assert!(w[3] >= 50 && w[3] <= 60);
         assert_eq!(w.iter().sum::<i32>(), 420, "the columns fit the list exactly");
-        // too narrow even for the headers: Name keeps its minimum and the detail columns their headers
-        assert_eq!(column_widths(300, [120, 80, 60], [100, 60, 50], 200), [200, 100, 60, 50]);
+        // rounding up: both detail columns round up and would be one pixel too wide without settling
+        let w = column_widths(411, [101, 61, 50], [100, 60, 50], 200);
+        assert_eq!(w, [200, 100, 61, 50]);
+        assert_eq!(w.iter().sum::<i32>(), 411, "rounding never makes the columns wider than the list");
+        // narrower than Name plus the headers: Name gives way, the widths still sum to the list
+        let w = column_widths(300, [120, 80, 60], [100, 60, 50], 200);
+        assert_eq!(w, [90, 100, 60, 50]);
+        assert_eq!(w.iter().sum::<i32>(), 300);
+        // narrower than the headers too: Name keeps what it can, the headers share the rest
+        let w = column_widths(150, [120, 80, 60], [100, 60, 50], 100);
+        assert_eq!(w, [100, 24, 15, 11]);
+        assert_eq!(w.iter().sum::<i32>(), 150);
     }
 }
