@@ -234,14 +234,10 @@ pub(super) fn set_thumb_size(h: HWND, size: i32) {
     let f = thumb_size_file();
     if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); }
     let _ = fs::write(&f, size.to_string());
-    let (px, on, himl, ghiml) = ST.with_borrow(|st| (ui::sc(size), st.thumbs, st.himl, st.ghiml));
+    let (px, on) = ST.with_borrow(|st| (ui::sc(size), st.thumbs));
     if px != thumb() {
+        if !unsafe { ui::resize_thumbnail_lists(px) } { return; }
         THUMB_PX.store(px, Relaxed);
-        unsafe {
-            // resizing empties both lists: the details view's and the date-grouped one's (taller, see pad_group)
-            ImageList_SetIconSize(himl as _, px, px);
-            if ghiml != 0 { ImageList_SetIconSize(ghiml as _, px, px + ui::sc(GROUP_HEAD_PAD)); }
-        }
         THUMB_ICONS.with_borrow_mut(|m| m.clear()); // the waiting icons went with the pictures, and were the old size
         if on { reload(h); } // the pictures again, at the new size, spaced anew
     }

@@ -220,6 +220,32 @@ fn style_list_with_font(list: HWND, body: isize) {
 
 pub const ROW_H: i32 = 36;
 
+/// A fresh empty 32-bit image list for pictures `cx` by `cy` pixels.
+unsafe fn new_picture_list(cx: i32, cy: i32) -> isize {
+    ImageList_Create(cx.max(1), cy.max(1), ILC_COLOR32, 64, 64) as isize
+}
+
+/// Gives both browser lists fresh, empty thumbnail image lists at `px` pixels. A list view takes its cell size from
+/// the image list it is given; resizing the attached list in place left the old cell size, so after Ctrl+wheel no
+/// picture could be added and only labels stayed. Returns false when a list cannot be made.
+pub unsafe fn resize_thumbnail_lists(px: i32) -> bool {
+    let (list, glist, ghiml) = ST.with_borrow(|st| (st.main_list, st.glist, st.ghiml));
+    let himl = new_picture_list(px, px);
+    if himl == 0 || list.is_null() { return false; }
+    let old = SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl);
+    if old != 0 && old != himl { ImageList_Destroy(old as _); }
+    ST.with_borrow_mut(|st| st.himl = himl);
+    if ghiml != 0 && !glist.is_null() {
+        let g = new_picture_list(px, px + sc(GROUP_HEAD_PAD));
+        if g != 0 {
+            SendMessageW(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, g);
+            ImageList_Destroy(ghiml as _);
+            ST.with_borrow_mut(|st| st.ghiml = g);
+        }
+    }
+    true
+}
+
 /// Details rows get ROW_H tall through an empty 1 px wide state image list (a row is as tall as its tallest image).
 /// The thumbnail view instead gets icon cells sized by `thumb_spacing`, which always leaves room for two lines.
 pub fn row_height(list: HWND, on: bool) {
@@ -567,13 +593,17 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     }
 }
 
-/// The grouped view's pictures are padded by a DPI-scaled amount, so its image list follows the DPI. Resizing drops
-/// every picture: the rows are marked to be asked for again.
+/// The grouped view's pictures are padded by a DPI-scaled amount, so its image list follows the DPI. A new list
+/// replaces the old one: the rows are marked to be asked for again.
 unsafe fn resize_group_images() {
-    let himl = ST.with_borrow(|s| s.ghiml);
+    let (list, ghiml) = ST.with_borrow(|s| (s.glist, s.ghiml));
     let (mut cx, mut cy) = (0, 0);
-    if himl == 0 || ImageList_GetIconSize(himl as _, &mut cx, &mut cy) == 0 || (cx, cy) == (thumb(), thumb() + sc(GROUP_HEAD_PAD)) { return; }
-    ImageList_SetIconSize(himl as _, thumb(), thumb() + sc(GROUP_HEAD_PAD));
+    if ghiml == 0 || ImageList_GetIconSize(ghiml as _, &mut cx, &mut cy) == 0 || (cx, cy) == (thumb(), thumb() + sc(GROUP_HEAD_PAD)) { return; }
+    let g = new_picture_list(thumb(), thumb() + sc(GROUP_HEAD_PAD));
+    if g == 0 || list.is_null() { return; }
+    SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, g);
+    ImageList_Destroy(ghiml as _);
+    ST.with_borrow_mut(|s| s.ghiml = g);
     reset_thumbs();
     ST.with_borrow_mut(|s| s.rows.iter_mut().for_each(|r| r.thumb = -2));
 }
