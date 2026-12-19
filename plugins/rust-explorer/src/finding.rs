@@ -207,6 +207,31 @@ enum Job { Root { era: u32, hw: usize, dir: Arc<PathBuf>, name: String }, Chunk 
 /// Program Files) is shared by all four, while a small folder finishes in one go.
 const SPILL: usize = 24;
 
+/// Folder sizes found this session, by folder path: (the folder's write time ticks when it was walked, its bytes).
+/// A tab or folder opened again shows the size at once; a folder whose write time moved is walked again.
+static SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u64)>>> = std::sync::OnceLock::new();
+
+fn sizes() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u64)>> {
+    SIZES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Fills in the folder sizes found earlier this session for the folder rows of `dir` (before they are sorted).
+pub(super) fn fill_known_sizes(dir: &Path, rows: &mut [Row]) {
+    let Ok(sizes) = sizes().lock() else { return };
+    if sizes.is_empty() { return; }
+    for r in rows.iter_mut().filter(|r| r.dir && !r.hdr && r.size == SIZE_UNKNOWN) {
+        if let Some(&(then, bytes)) = sizes.get(&dir.join(&r.name)) {
+            if then == r.time { r.size = bytes; }
+        }
+    }
+}
+
+/// Remembers a folder size that arrived from a walker, with the write time ticks the row was read with.
+pub(super) fn remember_size(path: &Path, time: u64, bytes: u64) {
+    if time == 0 { return; } // no time on the row: nothing to check a later listing against
+    if let Ok(mut sizes) = sizes().lock() { sizes.insert(path.to_path_buf(), (time, bytes)); }
+}
+
 /// Fills the Size column of the folders in `dir` in the background with four walkers; a new listing stops them.
 /// Shortcut: walks with FindFirstFileEx (no MFT, no cache); a spinning HDD is skipped so navigating folders does
 /// not saturate mechanical disks with recursive seeks. Drive roots (C:\, D:\) are walked like any other folder.

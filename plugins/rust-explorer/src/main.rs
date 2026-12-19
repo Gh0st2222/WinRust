@@ -2034,18 +2034,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_DIRSIZE => {
                 let (era, name, n) = *Box::from_raw(wp as *mut (u32, String, u64));
                 if era == GEN.load(Relaxed) {
-                    let (list, main, row) = ST.with_borrow_mut(|st| {
+                    let (list, main, row, known) = ST.with_borrow_mut(|st| {
+                        let dir = st.dir.clone();
                         let mut row = None;
+                        let mut time = None;
                         for (i, r) in st.rows.iter_mut().enumerate() {
-                            if r.dir && r.name == name { r.size = n; row = Some(i); break; }
+                            if r.dir && r.name == name { r.size = n; row = Some(i); time = Some(r.time); break; }
                         }
                         if row.is_none() { // a folder of a collapsed date group is not in the list right now
                             for r in st.hidden.iter_mut().flatten() {
-                                if r.dir && r.name == name { r.size = n; break; }
+                                if r.dir && r.name == name { r.size = n; time = Some(r.time); break; }
                             }
                         }
-                        (st.list, st.main_list, row)
+                        (st.list, st.main_list, row, time.map(|t| (dir.join(&name), t)))
                     });
+                    if let Some((path, time)) = known { remember_size(&path, time, n); } // the next listing shows it at once
                     if let Some(i) = row { put(list, LVM_REDRAWITEMS, i, i as isize); }
                     if !desk() && !ui::searching() {
                         ui::folder_size_fits(main, n);

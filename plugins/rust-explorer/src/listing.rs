@@ -344,6 +344,7 @@ pub(super) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
             rows.push(row(name, m.as_ref()));
         }
     }
+    if !desk() { fill_known_sizes(dir, &mut rows); } // sizes found earlier this session: a tab opened again shows them at once
     sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed), grouped);
     Some(rows)
 }
@@ -511,12 +512,14 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
         put(list, LVM_DELETEALLITEMS, 0, 0);
         put(list, LVM_SETITEMCOUNT, n, 0);
     }
+    unsafe { InvalidateRect(list, ptr::null(), 0) }; // one full repaint: no row of the folder or tab we left stays on screen
     if let Some(child) = (!desk()).then(|| came_from(&from, &dir)).flatten() {
         select_row(&child);
     }
     if !this_pc(&dir) {
-        let names = ST.with_borrow(|st| st.rows.iter().chain(st.hidden.iter().flatten()).filter(|r| r.dir && !r.hdr).map(|r| r.name.clone()).collect());
-        folder_sizes(h, dir, names);
+        // sizes found earlier this session are already on the rows: walk only the folders still unknown
+        let names: Vec<String> = ST.with_borrow(|st| st.rows.iter().chain(st.hidden.iter().flatten()).filter(|r| r.dir && !r.hdr && r.size == SIZE_UNKNOWN).map(|r| r.name.clone()).collect());
+        if !names.is_empty() { folder_sizes(h, dir, names); }
     }
 }
 
