@@ -15,6 +15,11 @@ thread_local! {
     static MENU: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; // labels of the owner-drawn menu items
 }
 
+/// The interface face of the current style (for hand-painted text drawn with draw::Font).
+pub fn ui_face() -> &'static str {
+    face(style::style())
+}
+
 /// The interface font of the current style.
 pub fn ui_font() -> HFONT {
     FONT.with(|f| {
