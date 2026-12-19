@@ -363,6 +363,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     } else if !new.is_empty() {
                         let from = ST.with_borrow(|st| usize::try_from(it.iItem).ok().and_then(|i| st.rows.get(i)).map(|r| st.dir.join(&r.name)));
                         if let Some(from) = from {
+                            let new = ui::keep_link_ext(&from, new);
                             if matches!(sh::rename(h as _, &from, &new), sh::Outcome::Done) { record_rename(&from, &new); } // shell reports failures itself; cancelled does nothing
                         }
                         PostMessageW(h, WM_APP, 0, 0); // reload after the edit control is gone

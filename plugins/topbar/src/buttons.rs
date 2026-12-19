@@ -219,7 +219,11 @@ pub(super) unsafe fn win_meta(w: HWND) -> (String, HICON) {
     if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < META_TTL).map(|e| (e.2.clone(), e.3))) {
         return v;
     }
-    let aumid = win_aumid(w);
+    let aumid = match win_aumid(w) {
+        id if !id.is_empty() => id,
+        id if is_app_frame(&exe_of(w)) => store_frame_aumid(w, "").map_or(id, |s| s.to_lowercase()),
+        id => id,
+    };
     let v = (aumid.clone(), win_icon(w, &aumid));
     META.with_borrow_mut(|m| {
         if m.len() > 512 {
@@ -269,6 +273,7 @@ pub(super) fn refresh_status() {
         let mut p: SYSTEM_POWER_STATUS = zeroed();
         let ok = GetSystemPowerStatus(&mut p) != 0 && p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100;
         BAT.set(if ok { (p.BatteryLifePercent as i32, p.ACLineStatus == 1) } else { (-1, false) });
+        CHARGING.store(ok && p.BatteryFlag & 8 != 0, Relaxed);
         read_volume();
         let up = !find_other("Shell_TrayWnd").is_null();
         // asked again only for a new shell window: it walks the process list

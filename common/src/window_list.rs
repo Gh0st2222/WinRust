@@ -13,9 +13,22 @@ pub fn listed(title: bool, ex: u32) -> bool {
     title || ex & WS_EX_APPWINDOW != 0
 }
 
+/// An owned window gets no button unless it asks for one, as on Windows' taskbar. VB6 and Delphi programs own their main
+/// window by a hidden one (XYplorer, #996).
+pub fn owner_allows(owned: bool, ex: u32) -> bool {
+    !owned || ex & WS_EX_APPWINDOW != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_owned_window_needs_to_ask_for_a_button() {
+        assert!(owner_allows(false, 0));
+        assert!(owner_allows(true, WS_EX_APPWINDOW));
+        assert!(!owner_allows(true, 0)); // dialogs
+    }
 
     #[test]
     fn titled_window_is_listed() {

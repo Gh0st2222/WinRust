@@ -552,7 +552,35 @@ pub(crate) unsafe fn tray_click(t: (HWND, u32, u32, u32), left: bool) {
 pub(crate) fn bar_idx() -> Vec<usize> {
     let shown = SHOWN.with_borrow(|s| s.clone());
     let all = i18n::style::tray_all();
-    TAPPS.with_borrow(|t| t.iter().enumerate().filter(|(_, x)| !x.hidden && (all || shown.as_ref().is_some_and(|s| s.contains(&x.key)))).map(|(i, _)| i).collect())
+    TAPPS.with_borrow(|t| {
+        let mut v: Vec<usize> = t.iter().enumerate().filter(|(_, x)| !x.hidden && (all || shown.as_ref().is_some_and(|s| s.contains(&x.key)))).map(|(i, _)| i).collect();
+        // the saved list is also the order (#821); icons not in it keep the order they registered in, after the others
+        v.sort_by_key(|&i| shown.as_ref().and_then(|s| s.iter().position(|k| *k == t[i].key)).unwrap_or(usize::MAX));
+        v
+    })
+}
+
+/// Puts `key` where `target` is: before it when moving left, after it when moving right.
+fn move_key(list: &mut Vec<String>, key: &str, target: &str) {
+    let find = |l: &[String], k: &str| l.iter().position(|x| x == k);
+    let (Some(from), Some(to)) = (find(list, key), find(list, target)) else { return };
+    let k = list.remove(from);
+    list.insert(to, k);
+}
+
+/// A tray icon dragged onto another one on the bar.
+pub(crate) fn drag_shown(key: &str, target: &str) {
+    let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_default();
+    // "show every icon": what is on the bar need not be in the list yet
+    let keys: Vec<String> = TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].key.clone()).collect());
+    for k in keys {
+        if !cur.contains(&k) {
+            cur.push(k);
+        }
+    }
+    move_key(&mut cur, key, target);
+    let _ = std::fs::write(appdata_file("topbar-tray.txt"), cur.join("\n"));
+    SHOWN.set(Some(cur));
 }
 
 /// Windows 11 keeps a "show on the taskbar" choice per icon (Settings, Personalization, Taskbar, other system tray icons):
@@ -634,6 +662,17 @@ mod tests {
         let side = RECT { left: 0, top: 0, right: 56, bottom: 1080 }; // a bar on the left or right edge runs downwards
         let n = notify_rect((700, 1060), side, true);
         assert_eq!((n.left, n.top, n.right, n.bottom), (0, 700, 56, 1060));
+    }
+
+    #[test]
+    fn a_dragged_icon_takes_the_targets_place() {
+        let mut v: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        move_key(&mut v, "a", "c");
+        assert_eq!(v, ["b", "c", "a"]);
+        move_key(&mut v, "a", "b");
+        assert_eq!(v, ["a", "b", "c"]);
+        move_key(&mut v, "a", "gone");
+        assert_eq!(v, ["a", "b", "c"]);
     }
 
     #[test]

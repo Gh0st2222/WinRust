@@ -50,7 +50,7 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
         DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as _, 4);
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
         let tool = ex & WS_EX_TOOLWINDOW != 0; // topbar, desktop, tray hosts
-        if IsWindowVisible(h) != 0 && IsIconic(h) == 0 && !tool && cloaked == 0 && GetWindow(h, GW_OWNER).is_null() && window_list::listed(GetWindowTextLengthW(h) > 0, ex) && !is_desktop(h) {
+        if IsWindowVisible(h) != 0 && IsIconic(h) == 0 && !tool && cloaked == 0 && window_list::owner_allows(!GetWindow(h, GW_OWNER).is_null(), ex) && window_list::listed(GetWindowTextLengthW(h) > 0, ex) && !is_desktop(h) {
             (*(lp as *mut Vec<isize>)).push(h as isize);
         }
         1

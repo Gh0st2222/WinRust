@@ -460,13 +460,21 @@ fn excluded(idx: &Index, drive: char, mut rec: u32, rules: &[Exclude]) -> bool {
     rules.iter().any(|r| r.hides(drive, &names))
 }
 
+/// `*.mp3` means the name ends with `.mp3` (#967); any other term is looked for anywhere in the name.
+fn term_matches(name: &str, t: &str) -> bool {
+    match t.strip_prefix('*').filter(|e| e.starts_with('.')) {
+        Some(e) => name.len() >= e.len() && name.as_bytes()[name.len() - e.len()..].eq_ignore_ascii_case(e.as_bytes()),
+        None => contains_ci(name, t),
+    }
+}
+
 /// Ranked paths (exact name, then name starts with first term, then the rest; shorter names first) and total hit count.
 /// Paths under `rules` (the user's search-exclude.txt) are not hits at all, so they cannot fill the 100 rows.
 fn query(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> (Vec<String>, usize) {
     // Shortcuts (.lnk) are candidates first: Start Menu entries are how apps get found, and a plain
     // name-length cut could drop "Google Chrome.lnk" behind hundreds of chrome_*.pak files.
     let mut hits: Vec<(u8, u8, usize, u32)> = idx.par_filter_map(|rec, n| {
-        if !terms.iter().all(|t| contains_ci(n, t)) || (!rules.is_empty() && excluded(idx, drive, rec, rules)) {
+        if !terms.iter().all(|t| term_matches(n, t)) || (!rules.is_empty() && excluded(idx, drive, rec, rules)) {
             return None;
         }
         let n = n.to_lowercase(); // only for the few hits
@@ -880,6 +888,14 @@ mod tests {
         assert!(!contains_ci("abc", "abcd"));
         assert!(contains_ci("ÄPFEL.txt", "äpfel")); // non-ASCII falls back to to_lowercase
         assert!(contains_ci("anything", ""));
+    }
+
+    #[test]
+    fn star_dot_term_is_an_extension() {
+        assert!(term_matches("Song.MP3", "*.mp3"));
+        assert!(!term_matches("song.mp3.txt", "*.mp3"));
+        assert!(!term_matches("a", "*.mp3"));
+        assert!(term_matches("my.mp3.bak", ".mp3"));
     }
 
     // cargo test --release -- --ignored --nocapture

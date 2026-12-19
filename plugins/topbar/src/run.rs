@@ -212,6 +212,26 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 return 1;
             }
         }
+        // A three-finger touchpad tap set to "Search" (the default) is injected by Windows as Win+Ctrl+Shift+F22. Our hook skips
+        // injected keys below, so it opened Windows' own search and shell flyout over the bar. With rust-search running, the tap
+        // opens our search card as Win+S does; the F22 is swallowed and an E8 stands in for it, so Win's release opens no Start.
+        if k.vkCode == VK_F22 as u32 && k.flags & LLKHF_INJECTED != 0 {
+            let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
+            if touchpad_search_tap(held(VK_LWIN) || held(VK_RWIN), held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU)) {
+                let h = FindWindowW(wide("rs_launcher").as_ptr(), null());
+                if !h.is_null() {
+                    if down0 {
+                        keybd_event(0xE8, 0, 0, 0);
+                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(h, &mut pid);
+                        AllowSetForegroundWindow(pid);
+                        PostMessageW(h, WM_HOTKEY, 1, 0); // id 1: search mode, like Win+S
+                    }
+                    return 1;
+                }
+            }
+        }
         // 0xE8 means "Win was used"
         if k.vkCode == 0xE8 && down0 {
             WIN_ALONE.store(false, Relaxed);
@@ -482,6 +502,11 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
     CallNextHookEx(null_mut(), n, w, l)
 }
 
+/// The modifiers Windows holds around the F22 it injects for a three-finger tap set to "Search": exactly Win+Ctrl+Shift.
+fn touchpad_search_tap(win: bool, ctrl: bool, shift: bool, alt: bool) -> bool {
+    win && ctrl && shift && !alt
+}
+
 fn match_window_mgmt_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32, explorer_up: bool) -> Option<(u32, usize, isize)> {
     use i18n::shortcuts::Action;
     for (act, msg, wp, lp) in [
@@ -527,8 +552,17 @@ fn matches_emoji_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32, explore
 
 #[cfg(test)]
 mod tests {
-    use super::{index_in, is_remote_desktop_window, stuck_win, win_down_after};
+    use super::{index_in, is_remote_desktop_window, stuck_win, touchpad_search_tap, win_down_after};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_RWIN};
+
+    #[test]
+    fn touchpad_search_tap_is_win_ctrl_shift_only() {
+        assert!(touchpad_search_tap(true, true, true, false));
+        assert!(!touchpad_search_tap(true, true, true, true));
+        assert!(!touchpad_search_tap(false, true, true, false));
+        assert!(!touchpad_search_tap(true, false, true, false));
+        assert!(!touchpad_search_tap(true, true, false, false));
+    }
 
     #[test]
     fn only_a_released_win_key_is_stuck() {

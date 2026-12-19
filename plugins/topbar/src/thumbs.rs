@@ -92,6 +92,10 @@ thread_local! {
 
 unsafe fn load_card_icon(w: HWND) -> HICON {
     let exe = exe_of(w);
+    if is_app_frame(&exe) {
+        let ic = store_icon_at(w, &win_aumid(w), sc(48));
+        if !ic.is_null() { return ic; }
+    }
     // Generic hosts represent many unrelated applications; preserve the window's icon.
     let shell_icon = if exe.is_empty() || is_host(&exe) { null_mut() } else { item_icon(&exe, sc(48)) };
     if !shell_icon.is_null() { return shell_icon; }
@@ -120,7 +124,9 @@ pub(crate) unsafe fn register(host: HWND, wins: &[HWND], rects: &[RECT]) -> Vec<
 
 unsafe fn register_cards(host: HWND, wins: &[HWND], rects: &[RECT], media: bool) -> Vec<Option<Thumbnail>> {
     let icons = wins.iter().map(|&w| load_card_icon(w)).collect();
-    CARD_ICONS.with_borrow_mut(|all| { all.insert(host as usize, icons); });
+    if let Some(old) = CARD_ICONS.with_borrow_mut(|all| all.insert(host as usize, icons)) {
+        for icon in old { if !icon.is_null() { DestroyIcon(icon); } }
+    }
     wins.iter().zip(rects).map(|(&w, r)| {
         let mut affinity = WDA_NONE;
         if GetWindowDisplayAffinity(w, &mut affinity) != 0 && affinity != WDA_NONE { return None; }

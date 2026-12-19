@@ -658,7 +658,8 @@ mod sh {
                     let norm = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
                     let t = super::thumb();
                     let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&norm).as_ptr()), None) else { continue };
-                    let Ok(bmp) = f.GetImage(SIZE { cx: t, cy: t }, SIIGBF_BIGGERSIZEOK) else { continue };
+                    // never bigger than the cell: a folder asked at 144 px came back 256 px and pad() cut it off (#988)
+                    let Ok(bmp) = f.GetImage(SIZE { cx: t, cy: t }, SIIGBF_RESIZETOFIT) else { continue };
                     let padded = pad(bmp.0, t);
                     windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
                     if padded.is_null() { continue; }

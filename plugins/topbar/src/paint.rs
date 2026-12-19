@@ -59,10 +59,12 @@ pub(super) fn charge_bars(ms: u64) -> i32 {
 }
 
 /// The inside of the battery outlined by `b`: the level; while charging bars that fill up one by one, as on an old Nokia;
-/// full and still plugged in, the level with a bolt.
+/// plugged in but not charging (full, or held by a charge limit), the level with a bolt.
+pub(super) static CHARGING: AtomicBool = AtomicBool::new(false); // BatteryFlag 8; plugged in alone is not charging
+
 pub(super) unsafe fn battery_level(dc: HDC, b: RECT, pct: i32, ac: bool, col: u32) {
     let (left, top, bottom, w) = (b.left + sc(2), b.top + sc(2), b.bottom - sc(2), b.right - b.left - sc(4));
-    if ac && pct < 100 {
+    if ac && pct < 100 && CHARGING.load(Relaxed) {
         let gap = sc(1).max(1);
         for k in 0..charge_bars(now_ms()) {
             let (l, r) = (left + (w + gap) * k / CHARGE_BARS, left + (w + gap) * (k + 1) / CHARGE_BARS - gap);
@@ -711,7 +713,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     }
     // the charging bars move: a repaint per step, only while charging
     let (pct, ac) = BAT.get();
-    if ac && (0..100).contains(&pct) {
+    if ac && CHARGING.load(Relaxed) && (0..100).contains(&pct) {
         SetTimer(hwnd, 9, CHARGE_STEP_MS as u32, None);
     } else {
         KillTimer(hwnd, 9);

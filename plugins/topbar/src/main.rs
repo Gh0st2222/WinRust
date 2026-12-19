@@ -83,6 +83,8 @@ mod snap;
 mod snapview; // the drag-to-edge snap's rule and its preview while dragging
 mod winkeys; // Win+arrow keys without Explorer: the snap table and its geometry, pure (host-tested)
 mod jump; // the apps' own jump lists in the right-click menu
+mod gesture; // three-finger touchpad swipes: the rule, pure (host-tested)
+mod touchpad; // the touchpad's contacts through Raw Input, for those swipes
 use geometry::*;
 pub(crate) use options::*;
 use popups::*;
@@ -472,6 +474,13 @@ impl Layout {
 enum DragButton { Pin(Vec<u16>), Window(isize) }
 struct ButtonDrag { button: DragButton, new_instance: bool, start_x: i32, start_y: i32, moved: bool, grab: i32, cur_x: i32 } // grab: where on the button it was taken
 thread_local! { static BUTTON_DRAG: RefCell<Option<ButtonDrag>> = const { RefCell::new(None) }; }
+thread_local! { static TRAY_DRAG: RefCell<Option<String>> = const { RefCell::new(None) }; } // the tray icon held down
+
+/// The key of the tray icon kept on the bar that hit `h` is, None for anything else (the chevron too).
+fn tray_key(h: i32) -> Option<String> {
+    let slot = usize::try_from(h - TAPP).ok().filter(|s| (1..100).contains(s))?;
+    bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| x.key.clone())))
+}
 // where each button was last drawn (x), so one that changed slot glides there instead of jumping (Windows-style reorder)
 thread_local! { static SLIDE: RefCell<Vec<(DragButton, f32)>> = const { RefCell::new(Vec::new()) }; }
 
@@ -847,6 +856,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         return 0;
     }
     match msg {
+        WM_INPUT => {
+            touchpad::input(lp);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         msg if msg == winrust_common::fg::WM_FORCE => {
             winrust_common::fg::take_foreground(hwnd);
             return 0;
@@ -1091,6 +1104,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     return 0;
                 }
             }
+            // a tray icon can be dragged to another place (#821): its click waits for the release
+            if msg == WM_LBUTTONDOWN && GetAsyncKeyState(VK_CONTROL as i32) >= 0 && let Some(key) = tray_key(h) {
+                TRAY_DRAG.set(Some(key));
+                SetCapture(hwnd);
+                hide_tip(hwnd);
+                press(h);
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
             hide_tip(hwnd);
             thumbs::hide_preview();
             if h != NONE {
@@ -1106,6 +1128,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             InvalidateRect(hwnd, null(), 0);
         }
         WM_LBUTTONUP => {
+            if let Some(key) = TRAY_DRAG.take() {
+                ReleaseCapture();
+                let h = hit(hwnd, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
+                if let Some(target) = tray_key(h) {
+                    if target == key { click(h, true, false); } else { drag_shown(&key, &target); }
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
             let drag = BUTTON_DRAG.take();
             if let Some(drag) = drag {
                 ReleaseCapture();
@@ -1119,7 +1149,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 InvalidateRect(hwnd, null(), 0);
             }
         }
-        WM_CAPTURECHANGED => { if BUTTON_DRAG.take().is_some_and(|d| d.moved) { save_button_order(); } }
+        WM_CAPTURECHANGED => { TRAY_DRAG.take(); if BUTTON_DRAG.take().is_some_and(|d| d.moved) { save_button_order(); } }
         CALLBACK => {
             if wp == ABN_FULLSCREENAPP as usize {
                 fs_update(hwnd);
@@ -1350,6 +1380,7 @@ fn main() {
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         SetTimer(hwnd, LANG_TIMER, 80, None); // Shift can change IME mode without changing the layout or focus
         BAR.store(hwnd as isize, Relaxed);
+        touchpad::listen(hwnd); // three-finger swipe down: Explorer's own does nothing while its taskbar is hidden
         i18n::shortcuts::allow_broadcast(hwnd as _); // the bar may run elevated, rust-shortcuts does not
         shared::let_users_write();
         hist::init(hwnd);
