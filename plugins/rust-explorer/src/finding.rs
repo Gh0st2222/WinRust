@@ -149,6 +149,7 @@ fn tree_size(p: &Path, stale: impl Fn() -> bool, budget: &mut usize) -> Option<u
     root.extend(p.as_os_str().encode_wide().map(|c| if c == b'/' as u16 { SEP } else { c }));
     let mut dirs = vec![root];
     let mut n = 0u64;
+    let mut root_dir = true;
     let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
     while let Some(mut path) = dirs.pop() {
         if *budget == 0 {
@@ -159,7 +160,9 @@ fn tree_size(p: &Path, stale: impl Fn() -> bool, budget: &mut usize) -> Option<u
         if stale() { return None; }
         path.extend([SEP, b'*' as u16, 0]); // \*
         let h = unsafe { FindFirstFileExW(path.as_ptr(), FindExInfoBasic, &mut data as *mut _ as _, FindExSearchNameMatch, std::ptr::null(), 0) };
-        if h == INVALID_HANDLE_VALUE { continue; }
+        let at_root = std::mem::replace(&mut root_dir, false);
+        // a folder that cannot be opened at all (access denied) has no known size; an unreadable subfolder is skipped
+        if h == INVALID_HANDLE_VALUE { if at_root { return None; } continue; }
         let search = Search(h); // drop the search handle even on cancellation
         path.truncate(path.len() - 2);
         loop {
@@ -185,10 +188,10 @@ fn tree_size(p: &Path, stale: impl Fn() -> bool, budget: &mut usize) -> Option<u
 
 /// Fills the Size column of the folders in `dir` in the background with a few walkers; a new listing stops them.
 /// A single walker would hold up every folder after a huge one (WinSxS, System32). Shortcut: walks with read_dir
-/// (no MFT, no cache); a drive root or spinning HDD is skipped so navigating folders does not saturate mechanical
-/// disks with recursive seeks.
+/// (no MFT, no cache); a spinning HDD is skipped so navigating folders does not saturate mechanical disks with
+/// recursive seeks. Drive roots (C:\, D:\) are walked like any other folder.
 pub(super) fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<String>) {
-    if desk() || dir.parent().is_none() || names.is_empty() || this_pc(&dir) || sh::is_portable(&dir)
+    if desk() || names.is_empty() || this_pc(&dir) || sh::is_portable(&dir)
         || dir.to_string_lossy().starts_with(r"\\") { return; }
     static DIRSIZE_TX: std::sync::OnceLock<std::sync::mpsc::Sender<(u32, usize, PathBuf, String)>> = std::sync::OnceLock::new();
     let tx = DIRSIZE_TX.get_or_init(|| {
