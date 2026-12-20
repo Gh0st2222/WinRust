@@ -58,6 +58,16 @@ fn cpl_target(target: &str) -> String {
     }
 }
 
+/// A bare program name resolves to System32 when it exists there (`taskmgr.exe` from the Win+X menu):
+/// CreateProcessWithTokenW and runas need a real file path (#1000).
+fn exe_target(target: &str) -> String {
+    if target.contains(['\\', '/', ':']) {
+        return target.to_string();
+    }
+    let full = format!("{}\\System32\\{}", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()), target);
+    if Path::new(&full).is_file() { full } else { target.to_string() }
+}
+
 /// Starts a program with the desktop user's normal token, without a UAC prompt: true when something was started.
 /// `runas` starts executables only (it cannot pass them arguments), so the console and control-panel files go through the
 /// shell's own association, which is also where their elevation comes from.
@@ -80,11 +90,12 @@ pub fn program(target: &str) -> bool {
         }
     }
     if matches!(ext_of(target).as_str(), "exe" | "com" | "scr") {
+        let exe = exe_target(target);
         if elevated() {
-            return as_session_user(&format!("\"{target}\""))
-                || Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok();
+            return as_session_user(&format!("\"{exe}\""))
+                || Command::new("runas").args(["/trustlevel:0x20000", &exe]).creation_flags(NO_WINDOW).spawn().is_ok();
         }
-        if Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok() {
+        if Command::new("runas").args(["/trustlevel:0x20000", &exe]).creation_flags(NO_WINDOW).spawn().is_ok() {
             return true;
         }
     }
@@ -335,7 +346,7 @@ fn shell_execute_args(file: &str, args: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{cpl_target, file_command_lines, is_program, line_params, shortcut_line};
+    use super::{cpl_target, exe_target, file_command_lines, is_program, line_params, shortcut_line};
 
     #[test]
     fn new_instance_keeps_shortcut_arguments_without_an_empty_file() {
@@ -354,6 +365,14 @@ mod tests {
         for p in ["shell:MyComputerFolder", "ms-settings:", "https://example.com", r"C:\Users", "app.lnk", "regedit"] {
             assert!(!is_program(p), "{p} is not a program");
         }
+    }
+
+    #[test]
+    fn bare_program_names_resolve_to_system32() {
+        let p = exe_target("taskmgr.exe");
+        assert!(p.to_lowercase().ends_with(r"\system32\taskmgr.exe"), "{p}");
+        assert_eq!(exe_target(r"C:\Windows\System32\taskmgr.exe"), r"C:\Windows\System32\taskmgr.exe");
+        assert_eq!(exe_target("no-such-winrust-tool.exe"), "no-such-winrust-tool.exe");
     }
 
     #[test]
