@@ -73,7 +73,18 @@ fn answers_for_language(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32,
             _ => k.2,
         })
     };
-    let known = crate::run::KNOWN.iter().filter(|k| !(ours && replaced(k.0) && !k.0.starts_with(&ql))).filter(|k| {
+    // These destinations are suggestions for Rust Search, not Run history presets.
+    const SETTINGS: &[(&str, &str, &str, &str, &str, &str)] = &[
+        ("ms-settings:regionlanguage", "Язык и регион", "Language and region", "言語と地域", "Idioma e região", "语言和区域"),
+        ("ms-settings:dateandtime", "Дата и время, часовой пояс", "Date and time, time zone", "日付と時刻、タイム ゾーン", "Data e hora, fuso horário", "日期和时间、时区"),
+    ];
+    // For a short localized Settings query, rank the Settings home above its individual pages and legacy applets.
+    let settings_home = short_ideographs
+        .then(|| crate::run::KNOWN.iter().find(|k| k.0 == "ms-settings:"))
+        .flatten();
+    let known = settings_home.into_iter()
+        .chain(crate::run::KNOWN.iter().chain(SETTINGS).filter(|k| settings_home.is_none_or(|home| k.0 != home.0)))
+        .filter(|k| !(ours && replaced(k.0) && !k.0.starts_with(&ql))).filter(|k| {
         let d = description(k).to_lowercase();
         d.contains(&ql) || (!short_ideographs && (k.2.to_lowercase().contains(&ql) || k.0.to_lowercase().starts_with(&ql)))
     });
@@ -218,6 +229,21 @@ mod tests {
         };
         assert!(actions(simplified, Lang::Zh).contains(&(format!("Windows {simplified}"), "run:wt".into())));
         assert!(actions(traditional, Lang::ZhTw).contains(&(format!("Windows {traditional}\u{6a5f}"), "run:wt".into())));
+        let assert_top = |q: &str, lang, title: &str, action: &str| {
+            assert_eq!(actions(q, lang).first(), Some(&(title.to_owned(), action.to_owned())), "query {q:?}");
+        };
+        assert_top("设置", Lang::Zh, "Windows 设置", "run:ms-settings:");
+        assert_top("設定", Lang::ZhTw, "Windows 設定", "run:ms-settings:");
+        assert_top("语言", Lang::Zh, "语言和区域", "run:ms-settings:regionlanguage");
+        assert_top("語言", Lang::ZhTw, "語言與地區", "run:ms-settings:regionlanguage");
+        assert_top("时区", Lang::Zh, "日期和时间、时区", "run:ms-settings:dateandtime");
+        assert_top("時區", Lang::ZhTw, "日期與時間、時區", "run:ms-settings:dateandtime");
+        assert_top("服务", Lang::Zh, "服务", "run:services.msc");
+        assert_top("言語", Lang::Ja, "言語と地域", "run:ms-settings:regionlanguage");
+        assert_top("電卓", Lang::Ja, "電卓", "run:calc");
+        assert_top("time zone", Lang::En, "Date and time, time zone", "run:ms-settings:dateandtime");
+        assert!(actions(simplified, Lang::En).is_empty(), "match labels in the active locale only");
+        assert!(actions("시각", Lang::En).is_empty(), "this is not a general short-query expansion");
         assert!(actions("Ter", Lang::Zh).iter().any(|(_, action)| action == "run:wt"));
         assert!(actions("te", Lang::En).is_empty(), "do not expand short Latin queries");
         assert!(actions("\u{7ec8}", Lang::Zh).is_empty(), "ignore one-character prefixes");

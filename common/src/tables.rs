@@ -318,6 +318,8 @@ pub fn text(l: Lang, en: &str) -> Option<&'static str> {
             "Services" => "服務",
             "Device Manager" => "裝置管理員",
             "Windows Terminal" => "Windows 終端機",
+            "Language and region" => "語言與地區",
+            "Date and time, time zone" => "日期與時間、時區",
             "Notepad" => "記事本",
             "Calculator" => "小算盤",
             "Paint" => "小畫家",
