@@ -361,16 +361,19 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             // (default Win+E / Win+D / Win+I / Win+T)
             if let Some(act) = match_shell_hook(&sc::cached_table(), cur, k.vkCode) {
                 if !sc::is_modifier_vk(k.vkCode) {
-                    if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
-                        eat_win();
-                        match act {
-                            ShellHook::Files => { std::thread::spawn(|| unsafe { open(&wide(winrust_common::THIS_PC)); }); }
-                            ShellHook::Desktop => { std::thread::spawn(winrust_common::desktop::toggle); }
-                            ShellHook::Settings => { std::thread::spawn(|| winrust_common::settings::open("ms-settings:")); }
-                            ShellHook::Terminal => { std::thread::spawn(|| unsafe { open_terminal(); }); }
+                    let files_default = sc::cached(Action::ShellOpenFiles) == Action::ShellOpenFiles.default();
+                    if owns_shell_hook(act, files_default, file_manager::replacement().is_some()) {
+                        if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+                            eat_win();
+                            match act {
+                                ShellHook::Files => { std::thread::spawn(|| unsafe { open(&wide(winrust_common::THIS_PC)); }); }
+                                ShellHook::Desktop => { std::thread::spawn(winrust_common::desktop::toggle); }
+                                ShellHook::Settings => { std::thread::spawn(|| winrust_common::settings::open("ms-settings:")); }
+                                ShellHook::Terminal => { std::thread::spawn(|| unsafe { open_terminal(); }); }
+                            }
                         }
+                        return 1;
                     }
-                    return 1;
                 }
             }
             // Win+R: always our Run box, also while Explorer runs (lent to Settings, or not replaced): its own box is the plain one
@@ -513,6 +516,12 @@ fn match_shell_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32) -> Option
     ]
     .into_iter()
     .find_map(|(act, hook)| table[act as usize].matches(cur, vk).then_some(hook))
+}
+
+/// Default Win+E belongs to WinRust only while its file manager replaces Explorer. Otherwise leave the key
+/// to Windows or to another file manager's integration (e.g. Arke, #1070); a user's own remap is still ours.
+fn owns_shell_hook(act: ShellHook, files_default: bool, has_file_manager: bool) -> bool {
+    act != ShellHook::Files || !files_default || has_file_manager
 }
 
 fn match_window_mgmt_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32, explorer_up: bool) -> Option<(u32, usize, isize)> {
@@ -733,6 +742,13 @@ mod tests {
         let mut off = t;
         off[Action::ShellOpenTerminal as usize] = NONE;
         assert_eq!(match_shell_hook(&off, MOD_WIN, b'T' as u32), None);
+
+        use super::owns_shell_hook;
+        assert!(owns_shell_hook(ShellHook::Files, false, false)); // a remapped shortcut is still ours
+        assert!(owns_shell_hook(ShellHook::Files, true, true)); // WinRust's file manager handles it
+        assert!(!owns_shell_hook(ShellHook::Files, true, false)); // default Win+E goes to Windows / Arke
+        assert!(owns_shell_hook(ShellHook::Desktop, true, false));
+        assert!(owns_shell_hook(ShellHook::Terminal, true, false));
     }
 }
 
