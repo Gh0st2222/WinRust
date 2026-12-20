@@ -301,6 +301,17 @@ pub(crate) fn close_bar() {
 /// Draws the power buttons; `cell(start, len)` is the button's rectangle along the bar.
 pub(super) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
     let pill = cell(l.power.0, l.power.1 - l.power.0);
+    if style().glass() {
+        // the Oxid bar is glass: a solid pill hides the blur, so use the same soft hover wash as the other dock buttons (#1074)
+        SelectObject(dc, f_glyph);
+        for (i, &k) in power_keys().iter().enumerate() {
+            let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
+            let lit = hv(k, hot == k) * 0.1 + press_t(k) * 0.07;
+            crate::mac::wash(dc, rc, lit, sc(8));
+            text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", POW_H => hibernate_glyph(), _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
+        }
+        return;
+    }
     fill(dc, pill, mix(pal().bg, pal().hover, 0.6), sc(8));
     SelectObject(dc, f_glyph);
     for (i, &k) in power_keys().iter().enumerate() {
