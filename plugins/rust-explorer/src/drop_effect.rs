@@ -6,6 +6,12 @@ const MOVE: u32 = 2;
 const SHIFT: u32 = 4;
 const CTRL: u32 = 8;
 const ALT: u32 = 32;
+const LINK: u32 = 4;
+
+/// The effect Alt+drag asks for: a shortcut in the destination folder (#1017).
+pub(super) fn shortcut(keys: u32, allowed: u32) -> u32 {
+    if keys & ALT != 0 { LINK & allowed } else { 0 }
+}
 
 pub(super) fn choose(keys: u32, allowed: u32, paths: &[PathBuf], to: &Path) -> u32 {
     if paths.is_empty() || keys & ALT != 0 || keys & (CTRL | SHIFT) == CTRL | SHIFT {
@@ -51,6 +57,13 @@ mod tests {
         assert_eq!(drive(CTRL | SHIFT, 7, r"C:\out"), 0);
         assert_eq!(drive(ALT, 7, r"C:\out"), 0);
         assert_eq!(choose(0, 3, &[], Path::new(r"C:\out")), 0);
+    }
+    #[test]
+    fn alt_asks_for_a_shortcut_only_when_the_source_offers_links() {
+        assert_eq!(shortcut(ALT, 7), LINK);
+        assert_eq!(shortcut(ALT, COPY | MOVE), 0);
+        assert_eq!(shortcut(0, 7), 0);
+        assert_eq!(shortcut(CTRL, 7), 0);
     }
     #[test]
     fn effect_is_always_a_subset_of_the_offer() {

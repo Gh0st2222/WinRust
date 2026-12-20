@@ -1553,7 +1553,10 @@ mod sh {
                         else if (*e).0 & DROPEFFECT_LINK.0 != 0 { DROPEFFECT_LINK }
                         else { DROPEFFECT(DROPEFFECT_COPY.0 & (*e).0) }
                     }
-                    Some(DropAt::Folder(to)) => transfer(k, *e, &self.dragged.borrow(), &to),
+                    Some(DropAt::Folder(to)) => {
+                        let link = DROPEFFECT(super::drop_effect::shortcut(k.0, (*e).0));
+                        if link != DROPEFFECT_NONE { link } else { transfer(k, *e, &self.dragged.borrow(), &to) }
+                    }
                     }
                 }
             };
@@ -1657,6 +1660,27 @@ mod sh {
                 unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
                 return if failed == 0 { Ok(()) } else { Err(E_FAIL.into()) };
             }
+            if super::drop_effect::shortcut(k.0, allowed.0) == DROPEFFECT_LINK.0 {
+                if paths.is_empty() {
+                    self.notify_drop(&o, pt, DROPEFFECT_NONE);
+                    return Ok(());
+                }
+                let mut made = false;
+                for p in &paths {
+                    match create_shortcut(p, &to) {
+                        Ok(_) => made = true,
+                        Err(e) => super::warn(self.main as *mut c_void, &e),
+                    }
+                }
+                if made {
+                    unsafe { *e = DROPEFFECT_LINK };
+                    self.notify_drop(&o, pt, DROPEFFECT_LINK);
+                    unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
+                } else {
+                    self.notify_drop(&o, pt, DROPEFFECT_NONE);
+                }
+                return Ok(());
+            }
             let eff = transfer(k, allowed, &paths, &to);
             let copy = eff == DROPEFFECT_COPY;
             let paths = to_do(paths, &to, copy);
@@ -1672,6 +1696,25 @@ mod sh {
             unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
             Ok(())
         }
+    }
+
+    /// Creates a `.lnk` shortcut to `src` in folder `dest` and returns the file it made (#1017).
+    pub fn create_shortcut(src: &Path, dest: &Path) -> std::result::Result<PathBuf, String> {
+        let name = src.file_name().ok_or_else(|| "no file name".to_string())?.to_string_lossy();
+        let lnk = super::jobs::free_name(dest, &format!("{name} - Shortcut.lnk"), false);
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+        let src_w = wide(src);
+        let dir_w = src.parent().map(wide);
+        let lnk_w = wide(&lnk);
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
+            link.SetPath(PCWSTR(src_w.as_ptr())).map_err(|e| e.message())?;
+            if let Some(d) = dir_w.as_ref() {
+                let _ = link.SetWorkingDirectory(PCWSTR(d.as_ptr()));
+            }
+            link.cast::<IPersistFile>().map_err(|e| e.message())?.Save(PCWSTR(lnk_w.as_ptr()), true).map_err(|e| e.message())?;
+        }
+        Ok(lnk)
     }
 
     pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
@@ -1715,7 +1758,8 @@ mod sh {
                 }
                 _ => OVER.set(Some((i, std::time::Instant::now()))),
             }
-            transfer(k, allowed, &self.dragged.borrow(), &to)
+            let link = DROPEFFECT(super::drop_effect::shortcut(k.0, allowed.0));
+            if link != DROPEFFECT_NONE { link } else { transfer(k, allowed, &self.dragged.borrow(), &to) }
         }
     }
 
@@ -1733,6 +1777,20 @@ mod sh {
             unsafe { *e = DROPEFFECT_NONE };
             let Some((_, to)) = self.target(pt) else { return Ok(()) };
             let paths = hdrop_paths(o.ok()?)?;
+            if super::drop_effect::shortcut(k.0, allowed.0) == DROPEFFECT_LINK.0 {
+                let mut made = false;
+                for p in &paths {
+                    match create_shortcut(p, &to) {
+                        Ok(_) => made = true,
+                        Err(e) => super::warn(self.main as *mut c_void, &e),
+                    }
+                }
+                if made {
+                    unsafe { *e = DROPEFFECT_LINK };
+                    unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
+                }
+                return Ok(());
+            }
             // a folder never goes into itself
             let eff = transfer(k, allowed, &paths, &to);
             let copy = eff == DROPEFFECT_COPY;
@@ -1759,6 +1817,33 @@ mod sh {
         fn dropped_files_become_quoted_arguments() {
             let paths = [PathBuf::from(r"C:\a b\one.txt"), PathBuf::from(r"D:\two.txt")];
             assert_eq!(super::drop_args(&paths), r#""C:\a b\one.txt" "D:\two.txt""#);
+        }
+
+        #[test]
+        fn alt_drop_creates_a_shortcut_with_a_free_name() {
+            use windows::{core::{PCWSTR, Interface}, Win32::{System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoInitializeEx, IPersistFile, COINIT_APARTMENTTHREADED, STGM_READ}, UI::Shell::{IShellLinkW, ShellLink}}};
+            use std::ptr;
+            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let base = std::env::temp_dir().join(format!("rx-shortcut-{}", std::process::id()));
+            let (dest, src) = (base.join("dest"), base.join("src dir"));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(&dest).unwrap();
+            std::fs::create_dir_all(&src).unwrap();
+            let file = src.join("a file.txt");
+            std::fs::write(&file, "x").unwrap();
+            let a = super::create_shortcut(&file, &dest).unwrap();
+            assert_eq!(a.file_name().unwrap(), "a file.txt - Shortcut.lnk");
+            let b = super::create_shortcut(&file, &dest).unwrap();
+            assert_eq!(b.file_name().unwrap(), "a file.txt - Shortcut (2).lnk");
+            unsafe {
+                let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                l.cast::<IPersistFile>().unwrap().Load(PCWSTR(super::wide(&a).as_ptr()), STGM_READ).unwrap();
+                let mut buf = [0u16; 1024];
+                l.GetPath(&mut buf, ptr::null_mut(), 0).unwrap();
+                let n = buf.iter().position(|&c| c == 0).unwrap();
+                assert_eq!(String::from_utf16_lossy(&buf[..n]), file.to_string_lossy());
+            }
+            let _ = std::fs::remove_dir_all(&base);
         }
 
         #[test]
@@ -2168,6 +2253,27 @@ mod desk {
         let mut ht: LVHITTESTINFO = unsafe { std::mem::zeroed() };
         ht.pt = pt;
         let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+        if winrust_common::shortcuts::current_mods() & winrust_common::shortcuts::MOD_ALT != 0 && !paths.is_empty() {
+            // Alt+drag: a shortcut in the folder icon under the pointer, or in the desktop folder itself (#1017)
+            let to = if tgt >= 0 && !sel.contains(&(tgt as usize)) {
+                ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir).map(|r| st.dir.join(&r.name)))
+            } else {
+                (tgt < 0).then(|| ST.with_borrow(|st| st.dir.clone()))
+            };
+            if let Some(to) = to.filter(|d| d.is_dir()) {
+                let mut made = false;
+                for p in &paths {
+                    match sh::create_shortcut(p, &to) {
+                        Ok(_) => made = true,
+                        Err(e) => warn(h, &e),
+                    }
+                }
+                if made {
+                    unsafe { PostMessageW(h, WM_APP, 0, 0) };
+                    return true;
+                }
+            }
+        }
         if tgt >= 0 && !sel.contains(&(tgt as usize)) {
             let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| !r.hdr).map(|r| (st.dir.join(&r.name), r.dir)));
             if let Some((t, is_dir)) = target.filter(|_| !paths.is_empty()) {
