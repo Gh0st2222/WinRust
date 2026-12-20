@@ -1841,7 +1841,10 @@ mod sh {
                 let mut buf = [0u16; 1024];
                 l.GetPath(&mut buf, ptr::null_mut(), 0).unwrap();
                 let n = buf.iter().position(|&c| c == 0).unwrap();
-                assert_eq!(String::from_utf16_lossy(&buf[..n]), file.to_string_lossy());
+                // GetPath can return the 8.3 short form (RUNNER~1), so compare resolved paths.
+                let got = std::fs::canonicalize(String::from_utf16_lossy(&buf[..n])).unwrap();
+                let want = std::fs::canonicalize(&file).unwrap();
+                assert_eq!(got, want);
             }
             let _ = std::fs::remove_dir_all(&base);
         }
