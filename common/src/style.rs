@@ -1315,13 +1315,17 @@ pub fn icon_face() -> &'static str {
 
 static SIZE: CachedU8 = CachedU8::new("bar-size.txt", 1);
 
-/// Height class of the topbar: 0 small, 1 normal (default), 2 large. Re-read once a second.
+/// Height class of the topbar: 0 small, 1 normal (default), 2 large, 3 very small (added last, so a saved size keeps its
+/// meaning). Re-read once a second.
 pub fn bar_size() -> u8 {
-    SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 2).unwrap_or(1))
+    SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 3).unwrap_or(1))
 }
 
+/// The bar sizes in the order the settings list them, smallest first.
+pub const BAR_SIZES: [u8; 4] = [3, 0, 1, 2];
+
 pub fn try_set_bar_size(v: u8) -> io::Result<()> {
-    let v = v.min(2);
+    let v = v.min(3);
     SIZE.set(v, &v.to_string())
 }
 
@@ -1453,6 +1457,7 @@ mod tests {
         ];
         let text = themes_text(&looks);
         assert_eq!(themes_from_text(&text), looks);
+        // a byte order bomb, comments and junk lines change nothing; order is kept
         let marked = format!("\u{FEFF}# my looks\n{text}junk line\n");
         assert_eq!(themes_from_text(&marked), looks);
         assert!(themes_from_text("nothing here").is_empty() && themes_from_text("").is_empty());
