@@ -18,6 +18,10 @@ pub fn split(r: &str) -> Option<(&str, &str, &str, &str)> {
 }
 
 pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>) -> Vec<String> {
+    answers_for_language(q, mods, procs, winrust_common::lang!())
+}
+
+fn answers_for_language(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>, lang: winrust_common::Lang) -> Vec<String> {
     let q = q.trim();
     let ql = q.to_lowercase();
     let mut v = vec![];
@@ -39,10 +43,16 @@ pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>
         }
         return v;
     }
-    if ql.chars().count() < 3 {
+    let query_len = ql.chars().count();
+    // A whole tool name can be two Han characters (for example Terminal in Chinese).
+    // Keep the three-character minimum for ordinary prefixes and mod commands.
+    let short_ideographs = query_len == 2 && ql.chars().all(|c| matches!(c,
+        '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{2ffff}' | '\u{30000}'..='\u{323af}'));
+    if query_len < 3 && !short_ideographs {
         return v;
     }
-    for m in mods {
+    for m in mods.iter().filter(|_| query_len >= 3) {
         if let Mod::Command { name, cmd } = m {
             if name.to_lowercase().contains(&ql) {
                 let shown = if cmd.starts_with(SCRIPT) { "" } else { cmd.as_str() }; // a script mod's command is its own name
@@ -53,12 +63,22 @@ pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>
     // wintools has its own Start Menu entry for these: keep Windows' row only when the command itself is typed
     let ours = !cfg!(test) && std::env::var_os("ProgramFiles").is_some_and(|p| std::path::Path::new(&p).join(r"wintools\wintools.exe").is_file());
     let replaced = |c: &str| ["notepad", "calc", "regedit", "devmgmt.msc", "diskmgmt.msc", "eventvwr.msc"].contains(&c);
+    let description = |k: &(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str)| {
+        use winrust_common::Lang;
+        winrust_common::tables::text(lang, k.2).unwrap_or(match lang {
+            Lang::Ru => k.1,
+            Lang::Ja => k.3,
+            Lang::Pt => k.4,
+            Lang::Zh => k.5,
+            _ => k.2,
+        })
+    };
     let known = crate::run::KNOWN.iter().filter(|k| !(ours && replaced(k.0) && !k.0.starts_with(&ql))).filter(|k| {
-        let d = t!(k.1, k.2, ja: k.3, pt: k.4, zh: k.5).to_lowercase();
-        d.contains(&ql) || k.2.to_lowercase().contains(&ql) || k.0.to_lowercase().starts_with(&ql)
+        let d = description(k).to_lowercase();
+        d.contains(&ql) || (!short_ideographs && (k.2.to_lowercase().contains(&ql) || k.0.to_lowercase().starts_with(&ql)))
     });
     for k in known.take(3) {
-        v.push(row(t!(k.1, k.2, ja: k.3, pt: k.4, zh: k.5), k.0, "\u{E756}", &format!("run:{}", k.0)));
+        v.push(row(description(k), k.0, "\u{E756}", &format!("run:{}", k.0)));
     }
     v
 }
@@ -184,6 +204,27 @@ mod tests {
         assert_eq!(split(&m[0]).map(|x| x.3), Some("run:x"));
         assert!(answers("редактор реестра", &[], Vec::new).iter().any(|r| split(r).is_some_and(|x| x.3 == "run:regedit")));
         assert_eq!(split(r"C:\a.txt"), None);
+    }
+
+    #[test]
+    fn two_ideograph_localized_tool_queries() {
+        use winrust_common::Lang;
+        let simplified = "\u{7ec8}\u{7aef}";
+        let traditional = "\u{7d42}\u{7aef}";
+        let actions = |q: &str, lang| {
+            answers_for_language(q, &[], Vec::new, lang).into_iter()
+                .filter_map(|r| split(&r).map(|(title, _, _, action)| (title.to_owned(), action.to_owned())))
+                .collect::<Vec<_>>()
+        };
+        assert!(actions(simplified, Lang::Zh).contains(&(format!("Windows {simplified}"), "run:wt".into())));
+        assert!(actions(traditional, Lang::ZhTw).contains(&(format!("Windows {traditional}\u{6a5f}"), "run:wt".into())));
+        assert!(actions("Ter", Lang::Zh).iter().any(|(_, action)| action == "run:wt"));
+        assert!(actions("te", Lang::En).is_empty(), "do not expand short Latin queries");
+        assert!(actions("\u{7ec8}", Lang::Zh).is_empty(), "ignore one-character prefixes");
+        assert!(actions("\u{7ec8}a", Lang::Zh).is_empty(), "do not expand mixed short queries");
+        let cmd = Mod::Command { name: simplified.into(), cmd: "sample-mod".into() };
+        assert!(!answers_for_language(simplified, &[cmd], Vec::new, Lang::Zh).iter()
+            .any(|r| split(r).is_some_and(|(_, _, _, action)| action == "run:sample-mod")));
     }
 
     #[test]
