@@ -902,6 +902,69 @@ impl Theme {
         let _ = save_colors(self.colors);
         set_style(self.style);
     }
+    /// A single-line code that carries this look, for chat or Discord.
+    pub fn share_code(&self) -> String {
+        format!("{LOOK_CODE_PREFIX}{}", b64url_encode(self.line().as_bytes()))
+    }
+    /// Reads a code made by `share_code`; whitespace and text around it (such as backticks) are ignored.
+    pub fn from_share_code(code: &str) -> Option<Theme> {
+        let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let start = compact.find(LOOK_CODE_PREFIX)? + LOOK_CODE_PREFIX.len();
+        let data: String = compact[start..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '=')).collect();
+        let bytes = b64url_decode(&data)?;
+        Theme::parse(std::str::from_utf8(&bytes).ok()?)
+    }
+}
+
+const LOOK_CODE_PREFIX: &str = "WINRUST-LOOK-1:";
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn b64url_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = ((chunk[0] as u32) << 16) | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8) | chunk.get(2).copied().unwrap_or(0) as u32;
+        out.push(B64URL[((n >> 18) & 63) as usize] as char);
+        out.push(B64URL[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64URL[((n >> 6) & 63) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(B64URL[(n & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+fn b64url_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |b: u8| -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'-' | b'+' => Some(62),
+            b'_' | b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|&b| b != b'=').collect();
+    if bytes.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in bytes {
+        acc = ((acc << 6) | val(b)?) & 0x00FF_FFFF;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1u32 << bits) - 1;
+        }
+    }
+    if bits > 0 && acc != 0 {
+        return None; // leftover bits must be zero padding
+    }
+    Some(out)
 }
 
 /// The saved templates, oldest first.
@@ -1252,17 +1315,13 @@ pub fn icon_face() -> &'static str {
 
 static SIZE: CachedU8 = CachedU8::new("bar-size.txt", 1);
 
-/// Height class of the topbar: 0 small, 1 normal (default), 2 large, 3 very small (added last, so a saved size keeps its
-/// meaning). Re-read once a second.
+/// Height class of the topbar: 0 small, 1 normal (default), 2 large. Re-read once a second.
 pub fn bar_size() -> u8 {
-    SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 3).unwrap_or(1))
+    SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 2).unwrap_or(1))
 }
 
-/// The bar sizes in the order the settings list them, smallest first.
-pub const BAR_SIZES: [u8; 4] = [3, 0, 1, 2];
-
 pub fn try_set_bar_size(v: u8) -> io::Result<()> {
-    let v = v.min(3);
+    let v = v.min(2);
     SIZE.set(v, &v.to_string())
 }
 
@@ -1394,10 +1453,26 @@ mod tests {
         ];
         let text = themes_text(&looks);
         assert_eq!(themes_from_text(&text), looks);
-        // a byte order mark, comments and junk lines change nothing; order is kept
         let marked = format!("\u{FEFF}# my looks\n{text}junk line\n");
         assert_eq!(themes_from_text(&marked), looks);
         assert!(themes_from_text("nothing here").is_empty() && themes_from_text("").is_empty());
+    }
+
+    #[test]
+    fn theme_share_code_round_trips() {
+        let mut c = [u32::MAX; 7];
+        c[0] = rgb(1, 2, 3);
+        c[6] = rgb(200, 100, 50);
+        let t = Theme { name: "Ночь 🌙".into(), style: Style::Mac, colors: c, opacity: 70 };
+        let code = t.share_code();
+        assert!(code.starts_with("WINRUST-LOOK-1:") && !code.contains(char::is_whitespace));
+        let back = Theme::from_share_code(&format!("```text\n{code}\n```\n")).unwrap();
+        assert_eq!(back, t);
+        assert!(Theme::from_share_code("WINRUST-LOOK-1:not-base64!").is_none());
+        assert!(Theme::from_share_code("other").is_none());
+        assert_eq!(b64url_encode(b"hello"), "aGVsbG8");
+        assert_eq!(b64url_decode("aGVsbG8"), Some(b"hello".to_vec()));
+        assert!(b64url_decode("a").is_none() && b64url_decode("a!").is_none());
     }
 
     #[test]
