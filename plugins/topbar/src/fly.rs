@@ -1674,13 +1674,15 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 2 if update_at_power() && crate::mac::power_with_update(true) => {}
                 3 if update_at_power() && crate::mac::power_with_update(false) => {}
                 2 => {
-                    let _ = Command::new("shutdown").args(["/r", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
+                    let args = winrust_common::power::Action::Restart.shutdown_args().unwrap_or(&["/r", "/t", "0"]);
+                    let _ = Command::new("shutdown").args(args).creation_flags(NO_WINDOW).spawn();
                 }
                 4 => {
                     let _ = Command::new("shutdown").arg("/h").creation_flags(NO_WINDOW).spawn();
                 }
                 _ => {
-                    let _ = Command::new("shutdown").args(["/s", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
+                    let args = winrust_common::power::Action::ShutDown.shutdown_args().unwrap_or(&["/s", "/t", "0"]);
+                    let _ = Command::new("shutdown").args(args).creation_flags(NO_WINDOW).spawn();
                 }
             }
         }

@@ -23,8 +23,13 @@ pub enum Action {
 
 impl Action {
     /// What `shutdown.exe` is given; None: not its job (sleep).
-    fn shutdown_args(self) -> Option<&'static [&'static str]> {
+    pub fn shutdown_args(self) -> Option<&'static [&'static str]> {
+        self.shutdown_args_for(self == Action::ShutDown && fast_startup())
+    }
+
+    fn shutdown_args_for(self, hybrid: bool) -> Option<&'static [&'static str]> {
         match self {
+            Action::ShutDown if hybrid => Some(&["/s", "/hybrid", "/t", "0"]),
             Action::ShutDown => Some(&["/s", "/t", "0"]),
             Action::Restart => Some(&["/r", "/t", "0"]),
             Action::SignOut => Some(&["/l"]),
@@ -51,6 +56,12 @@ pub fn can_hibernate() -> bool {
     let mut c: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
     let ok = unsafe { GetPwrCapabilities(&mut c) };
     ok && c.SystemS4 && c.HiberFilePresent
+}
+
+/// Fast Startup (hybrid shut down) is on in Windows: `HiberbootEnabled` is 1 and hibernation is available.
+/// Windows' own Shut down keeps the kernel session then, and so does ours (#1038).
+pub fn fast_startup() -> bool {
+    can_hibernate() && crate::reg::get_dword(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled") == Some(1)
 }
 
 /// Sleep (S3 / modern standby), never hibernate. SetSuspendState needs the shutdown privilege switched on in our token.
@@ -89,9 +100,11 @@ mod tests {
 
     #[test]
     fn each_action_asks_for_the_right_thing() {
-        assert_eq!(Action::ShutDown.shutdown_args(), Some(&["/s", "/t", "0"][..]));
-        assert_eq!(Action::Restart.shutdown_args(), Some(&["/r", "/t", "0"][..]));
-        assert_eq!(Action::SignOut.shutdown_args(), Some(&["/l"][..]));
-        assert_eq!(Action::Sleep.shutdown_args(), None);
+        assert_eq!(Action::ShutDown.shutdown_args_for(false), Some(&["/s", "/t", "0"][..]));
+        assert_eq!(Action::ShutDown.shutdown_args_for(true), Some(&["/s", "/hybrid", "/t", "0"][..]));
+        assert_eq!(Action::Restart.shutdown_args_for(true), Some(&["/r", "/t", "0"][..]));
+        assert_eq!(Action::Restart.shutdown_args_for(false), Some(&["/r", "/t", "0"][..]));
+        assert_eq!(Action::SignOut.shutdown_args_for(false), Some(&["/l"][..]));
+        assert_eq!(Action::Sleep.shutdown_args_for(false), None);
     }
 }
