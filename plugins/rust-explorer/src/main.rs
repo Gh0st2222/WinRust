@@ -845,9 +845,18 @@ mod sh {
             if desktop && paths.windows(2).any(|p| p[0].parent() != p[1].parent()) {
                 // User and Public Desktop files have different filesystem parents. Binding a Public Desktop
                 // child ID to the first item's folder can target another file with the same name.
-                // Full PIDLs remain relative to their common virtual Desktop parent.
-                let ids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|p| p.cast_const()).collect();
-                return SHGetDesktopFolder()?.GetUIObjectOf(h, &ids, None);
+                // Parse each path through the Desktop folder so its PIDL is a real Desktop child on every Windows
+                // build; full file-system PIDLs from another parent crashed the shell menu on Windows 11 26200 (#1042).
+                let desktop_folder: IShellFolder = SHGetDesktopFolder()?;
+                let mut ids: Vec<*const ITEMIDLIST> = Vec::with_capacity(paths.len());
+                for p in paths {
+                    let mut name = wide(p);
+                    let mut pidl = std::ptr::null_mut();
+                    desktop_folder.ParseDisplayName(h, None::<&IBindCtx>, PWSTR(name.as_mut_ptr()), None, &mut pidl, std::ptr::null_mut())?;
+                    abs.0.push(pidl);
+                    ids.push(pidl.cast_const());
+                }
+                return desktop_folder.GetUIObjectOf(h, &ids, None);
             }
             let parent: IShellFolder = SHBindToParent(abs.0[0], None)?;
             let kids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|&p| ILFindLastID(p) as *const _).collect();
