@@ -1457,7 +1457,7 @@ mod tests {
         ];
         let text = themes_text(&looks);
         assert_eq!(themes_from_text(&text), looks);
-        // a byte order bomb, comments and junk lines change nothing; order is kept
+        // a byte order mark, comments and junk lines change nothing; order is kept
         let marked = format!("\u{FEFF}# my looks\n{text}junk line\n");
         assert_eq!(themes_from_text(&marked), looks);
         assert!(themes_from_text("nothing here").is_empty() && themes_from_text("").is_empty());

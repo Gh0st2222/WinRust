@@ -404,6 +404,7 @@ pub(crate) fn side_name(s: i18n::style::Side) -> &'static str {
 
 pub(crate) fn size_name(n: u8) -> &'static str {
     match n {
+        3 => t!("Очень маленькая", "Very small", ja: "極小", pt: "Muito pequena", zh: "极小", es: "Muy pequeña", de: "Sehr klein", fr: "Très petit", tr: "Çok küçük", tw: "極小", ko: "아주 작게"),
         0 => t!("Маленькая", "Small", ja: "小", pt: "Pequena", zh: "小", es: "Pequeña", de: "Klein", fr: "Petit", tr: "Küçük", tw: "小", ko: "작게"),
         2 => t!("Большая", "Large", ja: "大", pt: "Grande", zh: "大", es: "Grande", de: "Groß", fr: "Grand", tr: "Büyük", tw: "大", ko: "크게"),
         _ => t!("Обычная", "Normal", ja: "通常", pt: "Normal", zh: "正常", tw: "標準", ko: "보통"),
@@ -710,6 +711,12 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 list.push(Theme::current(&name(n)));
                 st::save_themes(&list);
             }));
+            v.push(Row::new(t!("Сохранить виды в файл…", "Export the looks to a file…", ja: "外観をファイルに書き出す…", pt: "Exportar as aparências para um arquivo…", zh: "将外观导出到文件…", es: "Exportar los aspectos a un archivo…", de: "Designs in eine Datei exportieren…", fr: "Exporter les apparences vers un fichier…", tr: "Görünümleri bir dosyaya aktar…", tw: "將外觀匯出到檔案…", ko: "모양을 파일로 내보내기…"), Kind::Action, |_| {
+                export_looks();
+            }));
+            v.push(Row::new(t!("Добавить виды из файла…", "Import looks from a file…", ja: "外観をファイルから読み込む…", pt: "Importar aparências de um arquivo…", zh: "从文件导入外观…", es: "Importar aspectos de un archivo…", de: "Designs aus einer Datei importieren…", fr: "Importer des apparences depuis un fichier…", tr: "Görünümleri bir dosyadan al…", tw: "從檔案匯入外觀…", ko: "파일에서 모양 가져오기…"), Kind::Action, |_| {
+                import_looks();
+            }));
             // every saved look has its own Share, Rename and Delete chips; Import and Rename open a text box in the row itself
             let field = FIELD.with(|f| f.borrow().clone());
             let field_hint = |f: &Field| -> String {
@@ -785,7 +792,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
         2 => {
             let sides: Vec<_> = [Side::Bottom, Side::Top, Side::Left, Side::Right].into_iter().map(|s| (s, side_name(s).to_string())).collect();
             let delays: Vec<_> = [500u32, 1000, 2000, 5000].into_iter().map(|ms| (ms, tf!("{} с", "{} s", ja: "{} 秒", pt: "{} s", zh: "{} 秒", tr: "{} sn", tw: "{} 秒", ko: "{}초", ms as f32 / 1000.0))).collect();
-            let sizes: Vec<_> = (0..3u8).map(|n| (n, size_name(n).to_string())).collect();
+            let sizes: Vec<_> = st::BAR_SIZES.iter().map(|&n| (n, size_name(n).to_string())).collect();
             let icons: Vec<_> = [50u8, 60, 70, 80, 90, 100].into_iter().map(|v| (v, pct(v))).collect();
             let mut app_icons = vec![(0u32, t!("Авто", "Auto", ja: "自動", pt: "Auto", zh: "自动").to_string())];
             app_icons.extend(crate::APP_ICON_SIZES.iter().map(|&v| (v, format!("{v} px"))));
@@ -960,6 +967,12 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     flip(Opt::NetWidget);
                     crate::widgets::poll();
                 })),
+                // compact: the two readings share one pill, CPU over RAM, instead of two pills of the row
+                toggle(t!("CPU и RAM в одной кнопке", "Compact CPU and RAM", ja: "CPU と RAM を 1 枚に", pt: "CPU e RAM compactos", zh: "CPU 与 RAM 合并为一张卡片", es: "CPU y RAM compactos", de: "CPU und RAM kompakt", fr: "CPU et RAM compacts", tr: "Kompakt CPU ve RAM", tw: "CPU 與 RAM 合併為一張卡片", ko: "CPU·RAM 한 장으로"), crate::opt(Opt::CompactStats) != 0, tb(|| {
+                    flip(Opt::CompactStats);
+                    crate::widgets::poll();
+                    relook(true);
+                })).hint(t!("одна кнопка: процессор над памятью", "one pill: the processor over the memory", ja: "1 枚に: CPU の上にメモリ", pt: "um cartão: CPU sobre a memória", zh: "一张卡片：处理器在上，内存在下", es: "una tarjeta: CPU sobre la memoria", de: "eine Karte: Prozessor über dem Speicher", fr: "une carte : CPU au-dessus de la mémoire", tr: "tek kart: işlemci belleğin üstünde", tw: "一張卡片：處理器在上，記憶體在下", ko: "한 장: CPU 위, 메모리 아래")),
             ]
         }
         4 => {
@@ -1093,6 +1106,92 @@ pub(crate) unsafe fn ask_color(owner: HWND, now: u32) -> Option<u32> {
     cc.lpCustColors = cust.as_mut_ptr();
     cc.Flags = CC_RGBINIT | CC_FULLOPEN;
     (ChooseColorW(&mut cc) != 0).then_some(cc.rgbResult)
+}
+
+/// A file to save the looks to (`save`) or to read them from, the usual save/open dialog; None when cancelled.
+unsafe fn ask_look_file(save: bool) -> Option<String> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{OFN_FILEMUSTEXIST, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW, GetOpenFileNameW, GetSaveFileNameW};
+    let mut buf = [0u16; 260];
+    let name = wide(if save { "WinRust looks.txt" } else { "" });
+    buf[..name.len()].copy_from_slice(&name);
+    // the filter needs its second 0: `wide` appends one, the text itself carries the first
+    let filter = wide("Text (*.txt)\0*.txt\0All files (*.*)\0*.*\0");
+    let defext = wide("txt");
+    let mut ofn: OPENFILENAMEW = zeroed();
+    ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = WIN.get();
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    if save {
+        ofn.lpstrDefExt = defext.as_ptr();
+        ofn.Flags = OFN_OVERWRITEPROMPT;
+    } else {
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    }
+    (if save { GetSaveFileNameW(&mut ofn) } else { GetOpenFileNameW(&mut ofn) } != 0).then(|| {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        String::from_utf16_lossy(&buf[..end])
+    })
+}
+
+/// A small message under the saved looks' own name (what the import and the export tell the user).
+unsafe fn look_msg(text: &str, flags: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW;
+    MessageBoxW(WIN.get(), wide(text).as_ptr(), wide(t!("Сохранённые виды", "Saved looks", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观", es: "Aspectos guardados", de: "Gespeicherte Designs", fr: "Apparences enregistrées", tr: "Kayıtlı görünümler", tw: "已儲存的外觀", ko: "저장된 모양")).as_ptr(), flags);
+}
+
+/// Writes every saved look to one text file (the same lines `themes.txt` carries), so the set travels between
+/// machines and stays readable in an editor.
+unsafe fn export_looks() {
+    let list = i18n::style::themes();
+    if list.is_empty() {
+        look_msg(t!("Пока нечего экспортировать — сохраните вид", "Nothing to export yet — save a look first", ja: "まだ書き出すものがありません — 外観を保存してください", pt: "Nada para exportar ainda — salve uma aparência primeiro", zh: "暂无可导出的内容——请先保存外观", es: "Nada que exportar todavía — guarda un aspecto primero", de: "Noch nichts zu exportieren — speichern Sie zuerst ein Design", fr: "Rien à exporter pour l'instant — enregistrez d'abord une apparence", tr: "Henüz aktarılacak bir şey yok — önce bir görünüm kaydet", tw: "尚無可匯出的內容——請先儲存外觀", ko: "아직 내보낼 것이 없습니다 — 먼저 모양을 저장하세요"), windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION);
+        return;
+    }
+    let Some(path) = ask_look_file(true) else { return };
+    if std::fs::write(&path, i18n::style::themes_text(&list)).is_err() {
+        look_msg(t!("Не удалось записать файл", "Could not write the file", ja: "ファイルを書き込めませんでした", pt: "Não foi possível gravar o arquivo", zh: "无法写入文件", es: "No se pudo escribir el archivo", de: "Die Datei konnte nicht geschrieben werden", fr: "Impossible d'écrire le fichier", tr: "Dosya yazılamadı", tw: "無法寫入檔案", ko: "파일을 쓸 수 없습니다"), windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING);
+    }
+}
+
+/// Adds the looks a text file carries to the saved set: every look that parses, in order, under its own name —
+/// a name the set already holds comes in as "Name 2", and a look the set has word for word stays out.
+unsafe fn import_looks() {
+    let Some(path) = ask_look_file(false) else { return };
+    let Ok(bytes) = std::fs::read(&path) else {
+        look_msg(t!("Не удалось прочитать файл", "Could not read the file", ja: "ファイルを読み込めませんでした", pt: "Não foi possível ler o arquivo", zh: "无法读取文件", es: "No se pudo leer el archivo", de: "Die Datei konnte nicht gelesen werden", fr: "Impossible de lire le fichier", tr: "Dosya okunamadı", tw: "無法讀取檔案", ko: "파일을 읽을 수 없습니다"), windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING);
+        return;
+    };
+    // UTF-8, or the UTF-16 a Notepad "Unicode" save leaves (a byte order mark says which)
+    let text = if bytes.starts_with(&[0xFF, 0xFE]) {
+        String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<u16>>())
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let mut list = i18n::style::themes();
+    let mut added = 0usize;
+    for t in i18n::style::themes_from_text(&text) {
+        let mut name = t.name.clone();
+        let mut k = 2;
+        loop {
+            match list.iter().find(|x| x.name == name) {
+                None => break,
+                Some(x) if x.style == t.style && x.colors == t.colors && x.opacity == t.opacity => { name.clear(); break; } // the set has this look already
+                Some(_) => { name = format!("{} {}", t.name, k); k += 1; }
+            }
+        }
+        if !name.is_empty() {
+            list.push(i18n::style::Theme { name, ..t });
+            added += 1;
+        }
+    }
+    if added == 0 {
+        look_msg(t!("В файле нет новых видов", "No new looks in the file", ja: "ファイルに新しい外観はありません", pt: "Nenhuma aparência nova no arquivo", zh: "文件中没有新外观", es: "No hay aspectos nuevos en el archivo", de: "Keine neuen Designs in der Datei", fr: "Aucune nouvelle apparence dans le fichier", tr: "Dosyada yeni görünüm yok", tw: "檔案中沒有新外觀", ko: "파일에 새로운 모양이 없습니다"), windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION);
+    } else {
+        i18n::style::save_themes(&list);
+        relook(false);
+    }
 }
 
 /// The next row the keyboard can stand on after `from`, downwards or upwards; stays put at the ends.
@@ -1427,6 +1526,7 @@ unsafe fn paint(h: HWND) {
             DrawTextW(dc, ws.as_ptr(), -1, &mut nr, DT_WORDBREAK | DT_NOPREFIX | DT_LEFT);
             continue;
         }
+        // Reverse hit testing gives the choice chips priority over their enclosing row.
         hits.push((rc, Hit::Row(i)));
         if let Kind::Field = r.kind {
             // an inline text box: accent border, the text (or the selected text), a caret and a hint or the error
