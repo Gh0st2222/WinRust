@@ -73,7 +73,10 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     for w in ordered {
         let exe = unsafe { exe_of(w) };
         if active && unsafe { file_manager::window(w, &exe) } {
-            if let Some(i) = manager { btns[1 + i].wins.push(w); } else { loose.push(w); }
+            if let Some(i) = manager {
+                btns[1 + i].wins.push(w);
+                if split { btns[1 + i].title = unsafe { win_title(w) }; } // labels mode: the file manager's folder path (#1037)
+            } else { loose.push(w); }
             continue;
         }
         let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
