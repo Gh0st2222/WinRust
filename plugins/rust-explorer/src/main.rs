@@ -1402,6 +1402,40 @@ mod sh {
         }
     }
 
+    /// What lies under a drop: a folder (its folder), the Recycle Bin, or a file to run with the dropped files (#1055).
+    enum DropAt { Folder(PathBuf), Bin(PathBuf), File(PathBuf) }
+
+    impl DropAt {
+        fn path(&self) -> &Path {
+            match self { DropAt::Folder(p) | DropAt::Bin(p) | DropAt::File(p) => p }
+        }
+    }
+
+    fn drop_args(paths: &[PathBuf]) -> String {
+        paths.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join(" ")
+    }
+
+    /// Runs `target` with the dropped files as its command line, like Explorer's drop on a file (#1055).
+    pub fn open_with_files(h: HWND, target: &Path, paths: &[PathBuf]) {
+        let params = drop_args(paths);
+        let target = target.to_path_buf();
+        let dir = target.parent().map(|p| p.to_path_buf());
+        let hw = h.0 as usize;
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let ut = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+            let (file, args) = (ut(target.as_os_str()), params.encode_utf16().chain([0]).collect::<Vec<u16>>());
+            let d = dir.as_ref().map(|p| ut(p.as_os_str()));
+            let dptr = d.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+            let open = ut(std::ffi::OsStr::new("open"));
+            let hw = HWND(hw as *mut c_void);
+            let r = ShellExecuteW(Some(hw), PCWSTR(open.as_ptr()), PCWSTR(file.as_ptr()), PCWSTR(args.as_ptr()), PCWSTR(dptr), SW_SHOWNORMAL);
+            if (r.0 as isize) <= 32 {
+                ShellExecuteW(Some(hw), PCWSTR::null(), PCWSTR(file.as_ptr()), PCWSTR(args.as_ptr()), PCWSTR(dptr), SW_SHOWNORMAL);
+            }
+        });
+    }
+
     #[implement(IDropTarget)]
     struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, pin: std::cell::Cell<bool>, pin_ok: std::cell::Cell<bool>, lit: std::cell::Cell<isize>, helper: Option<IDropTargetHelper> }
 
@@ -1417,7 +1451,7 @@ mod sh {
     impl DropT {
         /// The folder a drop at screen point `pt` goes into, lighting what the pointer is over (#187): a folder of the
         /// left pane, a folder row (or desktop icon), else the folder shown.
-        fn target(&self, pt: &POINTL) -> Option<PathBuf> {
+        fn target(&self, pt: &POINTL) -> Option<DropAt> {
             use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ScreenToClient};
             let mut p = POINT { x: pt.x, y: pt.y };
             let nav = super::ui::nav_window();
@@ -1428,7 +1462,7 @@ mod sh {
                     self.pin.set(false);
                     super::ui::nav_pin_hot(false);
                     super::ui::nav_hot(h.0 as i32);
-                    return Some(h.1).filter(|p| !super::this_pc(p));
+                    return (!super::this_pc(&h.1)).then_some(DropAt::Folder(h.1));
                 }
                 let pin = self.pin_ok.get() && super::ui::nav_pin_zone(p.y);
                 self.pin.set(pin);
@@ -1442,14 +1476,18 @@ mod sh {
             let mut ht: super::LVHITTESTINFO = unsafe { std::mem::zeroed() };
             ht.pt = p;
             let i = super::put(list, super::LVM_HITTEST, 0, &mut ht as *mut _ as isize);
-            let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| (r.dir || r.name == super::BIN) && !r.hdr).map(|r| st.dir.join(&r.name)));
-            // a folder that is being dragged is no target for itself
-            let row = row.filter(|t| !self.dragged.borrow().contains(t));
+            let row = super::ST.with_borrow(|st| {
+                let r = usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr)?;
+                let p = st.dir.join(&r.name);
+                Some(if r.name == super::BIN { DropAt::Bin(p) } else if r.dir { DropAt::Folder(p) } else { DropAt::File(p) })
+            });
+            // an item that is being dragged is no target for itself
+            let row = row.filter(|d| !self.dragged.borrow().iter().any(|p| p == d.path()));
             self.light(if row.is_some() { i } else { -1 });
             if super::in_zip() { return None; } // nothing can be dropped into an archive
             row.or_else(|| {
                 let dir = super::cur_dir();
-                (!super::this_pc(&dir)).then_some(dir)
+                (!super::this_pc(&dir)).then_some(DropAt::Folder(dir))
             })
         }
 
@@ -1480,10 +1518,15 @@ mod sh {
                 } else {
                 match to {
                     None => DROPEFFECT_NONE,
-                    Some(to) if super::is_bin(&to) => {
+                    Some(DropAt::Bin(_)) => {
                         if self.dragged.borrow().is_empty() { DROPEFFECT_NONE } else { DROPEFFECT(DROPEFFECT_MOVE.0 & (*e).0) }
                     }
-                    Some(to) => transfer(k, *e, &self.dragged.borrow(), &to),
+                    Some(DropAt::File(_)) => {
+                        if self.dragged.borrow().is_empty() { DROPEFFECT_NONE }
+                        else if (*e).0 & DROPEFFECT_LINK.0 != 0 { DROPEFFECT_LINK }
+                        else { DROPEFFECT(DROPEFFECT_COPY.0 & (*e).0) }
+                    }
+                    Some(DropAt::Folder(to)) => transfer(k, *e, &self.dragged.borrow(), &to),
                     }
                 }
             };
@@ -1552,7 +1595,22 @@ mod sh {
                 return Ok(());
             };
             let paths = hdrop_paths(o.ok()?)?;
-            if super::is_bin(&to) {
+            let (to, bin) = match to {
+                DropAt::File(target) => {
+                    if paths.is_empty() {
+                        self.notify_drop(&o, pt, DROPEFFECT_NONE);
+                    } else {
+                        open_with_files(HWND(self.main as *mut c_void), &target, &paths);
+                        let eff = DROPEFFECT(DROPEFFECT_LINK.0 & allowed.0);
+                        unsafe { *e = eff };
+                        self.notify_drop(&o, pt, eff);
+                    }
+                    return Ok(());
+                }
+                DropAt::Bin(p) => (p, true),
+                DropAt::Folder(p) => (p, false),
+            };
+            if bin {
                 // onto the Recycle Bin icon: into the bin, undoable, like Explorer
                 if paths.is_empty() || allowed.0 & DROPEFFECT_MOVE.0 == 0 {
                     self.notify_drop(&o, pt, DROPEFFECT_NONE);
@@ -1669,6 +1727,12 @@ mod sh {
     #[cfg(test)]
     mod drop_tests {
         use std::path::PathBuf;
+
+        #[test]
+        fn dropped_files_become_quoted_arguments() {
+            let paths = [PathBuf::from(r"C:\a b\one.txt"), PathBuf::from(r"D:\two.txt")];
+            assert_eq!(super::drop_args(&paths), r#""C:\a b\one.txt" "D:\two.txt""#);
+        }
 
         #[test]
         fn a_drop_that_changes_nothing_is_skipped() {
@@ -2073,16 +2137,20 @@ mod desk {
             if i < 0 { break; }
             sel.push(i as usize);
         }
-        // onto a folder icon
+        // onto a folder icon or a file icon
         let mut ht: LVHITTESTINFO = unsafe { std::mem::zeroed() };
         ht.pt = pt;
         let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
         if tgt >= 0 && !sel.contains(&(tgt as usize)) {
-            let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir || r.name == BIN).map(|r| st.dir.join(&r.name)));
-            if let Some(t) = target.filter(|_| !paths.is_empty()) {
+            let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| !r.hdr).map(|r| (st.dir.join(&r.name), r.dir)));
+            if let Some((t, is_dir)) = target.filter(|_| !paths.is_empty()) {
                 let _ = dir;
                 if is_bin(&t) { delete_in_background(h, &paths); } // onto the Recycle Bin icon: into the bin
-                else { move_to(h, &paths, &t); }
+                else if is_dir { move_to(h, &paths, &t); }
+                else {
+                    sh::open_with_files(windows::Win32::Foundation::HWND(h), &t, &paths); // onto a file: run it with the dropped files
+                    return true;
+                }
                 unsafe { PostMessageW(h, WM_APP, 0, 0) }; // reload: the moved icons are gone from here
                 return true;
             }
