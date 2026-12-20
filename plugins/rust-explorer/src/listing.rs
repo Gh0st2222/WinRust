@@ -381,6 +381,23 @@ pub(super) fn changed_at(dir: &Path) -> Option<std::time::SystemTime> {
     fs::metadata(dir).and_then(|m| m.modified()).ok()
 }
 
+fn rows_differ(shown: &[&Row], fresh: &[Row]) -> bool {
+    shown.len() != fresh.len()
+        || shown.iter().zip(fresh).any(|(a, b)| a.name != b.name || a.dir != b.dir || a.size != b.size || a.time != b.time || a.grp != b.grp)
+}
+
+/// True when the desktop listing differs from what is on screen. Folder notifications that change no visible item (for
+/// example synced temporary files under Parallels Desktop) must not redraw the desktop in a loop (#1064).
+pub(super) fn desk_rows_changed() -> bool {
+    let dir = cur_dir();
+    let Some(fresh) = rows_of(&dir) else { return true };
+    ST.with_borrow(|st| {
+        if st.dir != dir { return true; }
+        let shown: Vec<&Row> = st.rows.iter().filter(|r| !r.hdr).collect();
+        rows_differ(&shown, &fresh)
+    })
+}
+
 /// A local folder's write time moves when something in it appears, vanishes or is renamed; polled, so no handle is held
 /// that would block renaming a parent or ejecting a drive.
 // shortcut: network folders (a dead share would stall the window) and FAT drives (no folder times) still need F5
@@ -574,6 +591,19 @@ fn came_from_names_the_child_we_left() {
     assert_eq!(of(r"C:\a\b\c", r"C:\a").as_deref(), Some("b"));
     assert_eq!(of(r"C:\a", r"C:\a"), None);
     assert_eq!(of(r"C:\a", r"C:\a\b"), None);
+}
+
+#[cfg(test)]
+#[test]
+fn identical_desktop_rows_do_not_need_a_reload() {
+    let row = |name: &str, time: u64| Row { name: name.into(), dir: false, size: 10, time, icon: -1, thumb: -2, hdr: false, grp: 0 };
+    let old = [row("one.txt", 5), row("two.txt", 6)];
+    let same = [row("one.txt", 5), row("two.txt", 6)];
+    let shown: Vec<&Row> = old.iter().collect();
+    assert!(!rows_differ(&shown, &same));
+    assert!(rows_differ(&shown, &[row("one.txt", 5), row("two.txt", 7)]));
+    assert!(rows_differ(&shown, &[row("one.txt", 5)]));
+    assert!(rows_differ(&shown, &[row("one.txt", 5), row("three.txt", 6)]));
 }
 
 pub(super) fn list_view(list: HWND, drives: bool) {

@@ -2550,7 +2550,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_TIMER if desk() && wp == 8 => {
                 if !desk::dragging() && put(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) == 0 {
                     KillTimer(h, 8);
-                    reload(h);
+                    if listing::desk_rows_changed() { reload(h); }
                 }
                 0
             }
