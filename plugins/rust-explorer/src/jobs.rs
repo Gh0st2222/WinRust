@@ -393,8 +393,9 @@ fn copy_file(src: &Path, dst: &Path, size: u64, p: &Progress) -> std::io::Result
     let mut state: (&Progress, u64) = (p, 0);
     let mut result = run(COPY_FILE_FAIL_IF_EXISTS | if size >= BIG { COPY_FILE_NO_BUFFERING } else { 0 }, &mut state);
     // Unbuffered CopyFileEx is not supported by every file system or removable reader (exFAT SD cards report an OS
-    // error): retry the same file with the system cache (#1015).
-    if size >= BIG && result.as_ref().is_err_and(|e| e.raw_os_error() != Some(183) && !p.cancelled()) {
+    // error): retry the same file with the system cache (#1015). Never retry when the destination exists
+    // (ERROR_FILE_EXISTS 80 or ERROR_ALREADY_EXISTS 183): removing it would delete someone else's file.
+    if size >= BIG && result.as_ref().is_err_and(|e| !matches!(e.raw_os_error(), Some(80 | 183)) && !p.cancelled()) {
         p.bytes.fetch_sub(state.1, Relaxed); // the first attempt's callback progress is counted again below
         let _ = fs::remove_file(dst); // no half file from the failed unbuffered attempt
         state = (p, 0);
@@ -838,6 +839,18 @@ mod tests {
         copy_now(&[d.join("src")], &d.join("dst"), true, &Progress::new(String::new())).unwrap();
         assert!(d.join("dst/src (2)/a/two.bin").is_file() && !d.join("src").exists());
         assert!(!can_fast_copy(&[d.join("dst")], &d.join("dst/src")), "into itself");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_large_copy_does_not_delete_a_destination_that_appeared() {
+        let d = tmp("exists");
+        let (src, dst) = (d.join("src.bin"), d.join("dst.bin"));
+        fs::write(&src, b"new").unwrap();
+        fs::write(&dst, b"old").unwrap();
+        let p = Progress::new(String::new());
+        assert!(copy_file(&src, &dst, BIG, &p).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"old", "the existing destination must stay untouched");
         let _ = fs::remove_dir_all(&d);
     }
 
