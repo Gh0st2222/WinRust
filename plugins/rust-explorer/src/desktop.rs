@@ -67,6 +67,11 @@ pub(super) fn desktop_menu_theme() -> PathBuf { icons_marker().with_file_name("d
 
 pub(super) fn desktop_scale_file() -> PathBuf { icons_marker().with_file_name("desktop-scale.txt") }
 
+/// "Hide Recycle Bin on the desktop" marker file (#1073); absent by default, so the bin shows.
+pub(super) fn bin_hidden_marker() -> PathBuf { icons_marker().with_file_name("desktop-bin-hidden.txt") }
+
+pub(super) fn bin_hidden() -> bool { bin_hidden_marker().exists() }
+
 /// The desktop sizes, smallest first: the "Desktop size" menu and Ctrl+wheel step through them.
 pub(super) const DESKTOP_SIZES: [u32; 4] = [75, 85, 100, 125];
 
@@ -236,6 +241,7 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         menu::item(view, 11, "\u{E80A}", t!("Выровнять значки", "Arrange icons", ja: "アイコンの整列", pt: "Alinhar ícones", zh: "排列图标", es: "Organizar íconos", de: "Symbole anordnen", fr: "Organiser les icônes", tr: "Simgeleri düzenle", tw: "排列圖示"), false);
         let lbl = if icons_hidden() { t!("Показать значки рабочего стола", "Show desktop icons", ja: "デスクトップ アイコンを表示", pt: "Mostrar ícones da área de trabalho", zh: "显示桌面图标", es: "Mostrar íconos del escritorio", de: "Desktopsymbole anzeigen", fr: "Afficher les icônes du bureau", tr: "Masaüstü simgelerini göster", tw: "顯示桌面圖示") } else { t!("Скрыть значки рабочего стола", "Hide desktop icons", ja: "デスクトップ アイコンを非表示", pt: "Ocultar ícones da área de trabalho", zh: "隐藏桌面图标", es: "Ocultar íconos del escritorio", de: "Desktopsymbole ausblenden", fr: "Masquer les icônes du bureau", tr: "Masaüstü simgelerini gizle", tw: "隱藏桌面圖示") };
         menu::item(view, 7, "\u{E7B3}", lbl, false);
+        menu::item(view, 45, "\u{E74D}", t!("Показать корзину", "Show Recycle Bin", ja: "ごみ箱を表示", pt: "Mostrar Lixeira", zh: "显示回收站", es: "Mostrar Papelera de reciclaje", de: "Papierkorb anzeigen", fr: "Afficher la Corbeille", tr: "Geri Dönüşüm Kutusu'nu göster", tw: "顯示資源回收筒", ko: "휴지통 표시"), !bin_hidden());
         menu::item(view, 44, "\u{E790}", t!("Стиль WinRust для меню значков", "Use WinRust theme for icon menus",
             ja: "アイコンのメニューに WinRust テーマを使う", pt: "Usar o tema WinRust nos menus dos ícones",
             zh: "图标右键菜单使用 WinRust 主题"), desktop_menu_theme().exists());
@@ -254,6 +260,7 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
     match id {
         90 | 91 | 1000.. if desk() => return layouts_menu.run(h, id),
         7 => return set_icons_hidden(!icons_hidden()), // the list is still filled: no reload (#267)
+        45 => flip_marker(&bin_hidden_marker()), // the reload below adds or removes the Recycle Bin row (#1073)
         44 => return flip_marker(&desktop_menu_theme()),
         16 => { SHOW_HIDDEN.fetch_xor(true, Relaxed); } // the reload below lists them
         17 => open_cmd(&dir),

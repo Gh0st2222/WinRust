@@ -358,8 +358,9 @@ pub(super) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     }
     let mut dirs = vec![dir.clone()];
     if desk() { dirs.extend(sh::desktop_dirs().into_iter().skip(1)); }
-    // the desktop shows the Recycle Bin like Explorer's (#219): a row named by its shell address, opened by Explorer
-    let mut rows = if desk() { vec![Row { name: BIN.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }] } else { vec![] };
+    // the desktop shows the Recycle Bin like Explorer's (#219): a row named by its shell address, opened by Explorer;
+    // View -> Show Recycle Bin switches it off (#1073), while the bar's own Recycle Bin button stays independent
+    let mut rows = if desk() && !bin_hidden() { vec![Row { name: BIN.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }] } else { vec![] };
     for (n, d) in dirs.iter().enumerate() {
         let Ok(rd) = fs::read_dir(d) else { if n == 0 { return None } else { continue } };
         for e in rd.flatten() {
