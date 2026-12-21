@@ -5,17 +5,11 @@ use super::*;
 
 /// The toolbar's New menu. `at`: the screen point under the button (None: at the pointer).
 pub(super) fn new_menu(h: HWND, at: Option<POINT>) {
-    let id = unsafe {
+    unsafe {
         let m = CreatePopupMenu();
-        let folder = format!("{}\tCtrl+Shift+N", new_folder_label());
-        menu::item(m, 1, "\u{E8F4}", &folder, false);
-        menu::item(m, 2, "\u{E8A5}", new_text_label(), false);
-        menu::track_at(h, m, at)
-    };
-    match id {
-        1 => create_entry(h, &cur_dir(), true),
-        2 => create_entry(h, &cur_dir(), false),
-        _ => {}
+        let choices = newfile::populate(m);
+        let id = menu::track_at(h, m, at);
+        choices.run(h, id);
     }
 }
 

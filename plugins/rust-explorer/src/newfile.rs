@@ -92,6 +92,62 @@ pub(super) unsafe fn icon_bitmap(kind: &Kind) -> HBITMAP {
     bmp
 }
 
+// IDs high above the other menu items (layouts use 1000+) so the two ranges never overlap.
+const NEW_ID: i32 = 5000; // New folder, the registry's ShellNew types and the text file fallback
+const NEW_TYPE_ID: i32 = 4999; // "New file type…" at the bottom of the New submenu
+
+fn menu_label_for(kind: &Kind, key: winrust_common::shortcuts::Shortcut) -> String {
+    if kind.is_folder() && !key.is_none() { format!("{}\t{}", kind.label, key.format()) } else { kind.label.clone() }
+}
+
+/// Keep each command tied to the exact ShellNew snapshot and bitmaps used to draw this popup.
+pub(super) struct Choices {
+    kinds: Vec<Kind>,
+    icons: Vec<HBITMAP>,
+}
+
+pub(super) unsafe fn populate(new: HMENU) -> Choices {
+    let new_kinds = kinds();
+    let key = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::ExplorerNewFolder);
+    let mut new_icons = Vec::new();
+    for (i, k) in new_kinds.iter().enumerate() {
+        let label = menu_label_for(k, key);
+        let bmp = icon_bitmap(k);
+        let id = NEW_ID as usize + i;
+        if bmp.is_null() {
+            menu::item(new, id, if k.is_folder() { "\u{E8F4}" } else { "\u{E8A5}" }, &label, false);
+        } else {
+            menu::item_icon(new, id, &label, bmp);
+            new_icons.push(bmp);
+        }
+    }
+    menu::sep(new);
+    menu::item(new, NEW_TYPE_ID as usize, "\u{E710}", t!("Добавить тип файла…", "Add new file type…", ja: "ファイルの種類を追加…", pt: "Adicionar tipo de arquivo…", zh: "新建文件类型…", es: "Agregar tipo de archivo…", de: "Dateityp hinzufügen…", fr: "Ajouter un type de fichier…", tr: "Dosya türü ekle…", tw: "新增檔案類型…"), false);
+    Choices { kinds: new_kinds, icons: new_icons }
+}
+
+impl Drop for Choices {
+    fn drop(&mut self) {
+        for b in self.icons.drain(..) { unsafe { DeleteObject(b as _); } }
+    }
+}
+
+impl Choices {
+    /// Called after track_at destroys the menu. Leave unrelated background commands to the caller.
+    pub(super) fn run(self, h: HWND, id: i32) -> bool {
+        if id == NEW_TYPE_ID {
+            unsafe { add_type_dialog(h); }
+            return true;
+        }
+        let Some(k) = self.kinds.get((id - NEW_ID) as usize) else { return false };
+        let dir = cur_dir();
+        if !can_create(&dir) { return true; }
+        let made = create_kind(&dir, k);
+        if made.is_some() { reload(h); rename_new(made); }
+        true
+    }
+}
+
 /// Creates the entry in `dir` (with a free name if one is taken) and returns its name, as `new_entry` does.
 pub(super) fn create_kind(dir: &PathBuf, kind: &Kind) -> Option<String> {
     if zipx::split_zip(dir).is_some() { return None; }
@@ -562,6 +618,18 @@ mod tests {
         let mut v = vec![];
         sz(&mut v, "Command", "x.exe %1");
         assert_eq!(parse_action(&v), None);
+    }
+
+    #[test]
+    fn only_folder_shows_the_active_binding() {
+        use winrust_common::shortcuts::{Action::ExplorerNewFolder, NONE, Shortcut};
+        let mut k = Kind { label: "Folder".into(), ext: String::new(), base: String::new(), action: Action::Directory };
+        assert_eq!(menu_label_for(&k, ExplorerNewFolder.default()), "Folder\tCtrl+Shift+N");
+        let key = Shortcut::parse("Ctrl+Alt+J", false).unwrap();
+        assert_eq!(menu_label_for(&k, key), "Folder\tCtrl+Alt+J");
+        assert_eq!(menu_label_for(&k, NONE), "Folder");
+        k.action = Action::Empty;
+        assert_eq!(menu_label_for(&k, key), "Folder");
     }
 
     #[test]

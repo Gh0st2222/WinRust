@@ -222,23 +222,7 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
     let disk = env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"winrust-disk\wiztree.exe")).filter(|p| p.is_file());
     let paste_lbl = t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴", es: "Pegar", de: "Einfügen", fr: "Coller", tr: "Yapıştır", tw: "貼上");
     let new = CreatePopupMenu();
-    // IDs high above the other menu items (layouts use 1000+) so the two ranges never overlap.
-    const NEW_ID: i32 = 5000; // New folder, the registry's ShellNew types and the text file fallback
-    const NEW_TYPE_ID: i32 = 4999; // "New file type…" at the bottom of the New submenu
-    let new_kinds = newfile::kinds();
-    let mut new_icons = Vec::new();
-    for (i, k) in new_kinds.iter().enumerate() {
-        let bmp = newfile::icon_bitmap(k);
-        let id = NEW_ID as usize + i;
-        if bmp.is_null() {
-            menu::item(new, id, if k.is_folder() { "\u{E8F4}" } else { "\u{E8A5}" }, &k.label, false);
-        } else {
-            menu::item_icon(new, id, &k.label, bmp);
-            new_icons.push(bmp);
-        }
-    }
-    menu::sep(new);
-    menu::item(new, NEW_TYPE_ID as usize, "\u{E710}", t!("Добавить тип файла…", "Add new file type…", ja: "ファイルの種類を追加…", pt: "Adicionar tipo de arquivo…", zh: "新建文件类型…", es: "Agregar tipo de archivo…", de: "Dateityp hinzufügen…", fr: "Ajouter un type de fichier…", tr: "Dosya türü ekle…", tw: "新增檔案類型…"), false);
+    let choices = newfile::populate(new);
     menu::submenu(m, "\u{E710}", new_label(), new);
     if sh::can_paste() { menu::item(m, 3, "\u{E77F}", paste_lbl, false); } else { menu::item_off(m, 3, "\u{E77F}", paste_lbl); }
     if console_dir(&cur_dir()) {
@@ -317,19 +301,9 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         menu::item(m, 36, "\u{E771}", t!("Персонализация", "Personalize", ja: "個人用設定", pt: "Personalizar", zh: "个性化", es: "Personalizar", de: "Anpassen", fr: "Personnaliser", tr: "Kişiselleştir", tw: "個人化"), false);
     }
     let id = menu::track_at(h, m, at);
-    for b in new_icons { windows_sys::Win32::Graphics::Gdi::DeleteObject(b as _); }
+    if choices.run(h, id) { return; }
     let dir = cur_dir();
     match id {
-        id if id == NEW_TYPE_ID => {
-            newfile::add_type_dialog(h);
-            return;
-        }
-        id if id >= NEW_ID && ((id - NEW_ID) as usize) < new_kinds.len() => {
-            let made = newfile::create_kind(&dir, &new_kinds[(id - NEW_ID) as usize]);
-            reload(h);
-            rename_new(made);
-            return;
-        }
         90 | 91 | 1000.. if desk() => return layouts_menu.run(h, id),
         7 => return set_icons_hidden(!icons_hidden()), // the list is still filled: no reload (#267)
         46 => { calc_dir_folder_sizes(h, false, None); return; }
