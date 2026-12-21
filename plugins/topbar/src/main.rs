@@ -396,6 +396,9 @@ mod tray_flyout_tests {
             let flyout = create();
             let owner = create();
             assert!(!flyout.is_null() && !owner.is_null());
+            // isolate from global tray state so the test icon lands in the overflow regardless of saved settings
+            SHOWN.set(Some(Vec::new()));
+            i18n::style::set_tray_all(false);
             TRAYFLY.set(flyout);
             const CALLBACK: u32 = WM_APP + 16;
             TAPPS.set(vec![TIcon { hwnd: owner, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: CALLBACK,
