@@ -169,7 +169,7 @@ pub(super) unsafe fn read_nets(scan: bool) -> NetworkSnapshot {
         for n in o {
             // one entry per network: the adapter that is connected to it, else the one with the better signal
             match nets.iter_mut().find(|x| x.ssid == n.ssid) {
-                Some(x) if (n.connected && !x.connected) || (!x.connected && x.q < n.q) => *x = n,
+                Some(x) if !x.connected && (n.connected || x.q < n.q) => *x = n,
                 Some(_) => {}
                 None => nets.push(n),
             }

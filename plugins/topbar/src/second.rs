@@ -494,7 +494,7 @@ unsafe fn slots(width: i32, list: &[usize], kept: usize) -> Vec<(i32, i32)> {
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;
     let labeled: Vec<bool> = BTNS.with_borrow(|btns| {
         list.iter()
-            .map(|&i| i > 0 && btns.get(i).is_some_and(|b| !(own && b.mon == 0) && !b.wins.is_empty()))
+            .map(|&i| i > 0 && btns.get(i).is_some_and(|b| !(b.wins.is_empty() || own && b.mon == 0)))
             .collect()
     });
     let labeled_n = labeled.iter().filter(|&&on| on).count() as i32;
