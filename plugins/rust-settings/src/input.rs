@@ -382,10 +382,7 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                             security::add_exclusion(folder);
                         }
                     }
-                    Cmd::DefaultApps(app, _) => {
-                        // direct: common::settings::open swaps rust-explorer's desktop for Explorer to show Windows Settings
-                        security::open_uri(hwnd, &winrust_common::settings::default_apps_uri(&app));
-                    }
+                    Cmd::DefaultApps(app, _) => default_apps::open(hwnd, &app),
                     Cmd::OpenShortcuts(tool) => {
                         if !winrust_common::shortcuts::open_tool(tool) {
                             if winrust_common::shortcuts::open_file_in_notepad() {

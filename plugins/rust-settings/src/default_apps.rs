@@ -63,6 +63,14 @@ fn app_label(app: &str) -> String {
     }
 }
 
+/// Opens Windows Settings on the app's Default apps page. Direct: common::settings::open swaps rust-explorer's desktop
+/// for Explorer, and security::open_uri only lets Defender links through.
+pub(super) unsafe fn open(hwnd: HWND, app: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let (op, uri) = (wide("open"), wide(&winrust_common::settings::default_apps_uri(app)));
+    unsafe { ShellExecuteW(hwnd, op.as_ptr(), uri.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+}
+
 /// Every handler goes to the group it needs: needing setup first, then not installed, then already done.
 pub(super) fn rows() -> Vec<Row> {
     let wt = wintools_installed();
