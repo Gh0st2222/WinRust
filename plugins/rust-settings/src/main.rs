@@ -3,7 +3,9 @@
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
 // device, volume, mute, volume per app), Power & storage (battery, power plan, drives with the disk model and SSD/HDD, disk cleanup), Network (adapters, Wi-Fi on every adapter:
 // radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget on right click; mobile hotspot; VPN; proxy), Bluetooth (radio,
-// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Windows Update (check, install), Personalization, Right-click menu, About.
+// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Default apps (WinRust Notepad, WinRust
+// Player, Photo Viewer and the wintools redirects: which file types and programs already open with them, links to Windows'
+// Default apps page), Windows Update (check, install), Personalization, Right-click menu, Security, Shortcuts, About.
 // Without `page` (or with a bare ms-settings:, Win+I) it opens the home grid of pages. `page` is a name or an ms-settings: address;
 // anything unknown opens the first page. Esc goes back to the grid and closes from it, Up/Down change the page.
 // A new resolution or refresh rate is temporary until confirmed: Enter keeps it, Esc or 15 s without a key goes back.
@@ -23,6 +25,7 @@ mod home;
 use handlers::*;
 mod audio;
 mod bt;
+mod default_apps;
 mod disk;
 mod display;
 mod ext;
@@ -181,7 +184,8 @@ enum Cmd {
     ResetColors,
     UiFont,
     ResetUiFont,
-    DefaultApps,
+    /// Opens Windows Settings > Default apps on the page of this registered app.
+    DefaultApps(String),
     /// Defender's command line tool with these arguments.
     Defender(&'static [&'static str]),
     /// Opens a Windows Security (`windowsdefender://`) page directly.
@@ -270,15 +274,16 @@ enum Prompt {
 thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 12] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["security", "defender"], &["shortcut", "hotkey", "keyboard"], &["about"]];
+const PAGE_KEYS: [&[&str]; 13] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["defaultapps", "default"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["security", "defender"], &["shortcut", "hotkey", "keyboard"], &["about"]];
 
 const NET_PAGE: usize = 3;
 const BT_PAGE: usize = 4;
 const APPS_PAGE: usize = 5;
-const WU_PAGE: usize = 6;
-const MENU_PAGE: usize = 8;
-const SECURITY_PAGE: usize = 9;
-const SHORTCUTS_PAGE: usize = 10;
+const DEFAULT_APPS_PAGE: usize = 6;
+const WU_PAGE: usize = 7;
+const MENU_PAGE: usize = 9;
+const SECURITY_PAGE: usize = 10;
+const SHORTCUTS_PAGE: usize = 11;
 
 thread_local! { static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
 thread_local! { static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
@@ -303,13 +308,14 @@ struct Theme {
 use winrust_common::style::rgb;
 
 /// Icon and tile colour of each page, in the order of `pages()` (the coloured squares of macOS' System Settings).
-const ICONS: [(&str, u32); 12] = [
+const ICONS: [(&str, u32); 13] = [
     ("\u{E7F4}", rgb(10, 132, 255)),
     ("\u{E767}", rgb(255, 55, 95)),
     ("\u{E7E8}", rgb(48, 209, 88)),
     ("\u{E774}", rgb(50, 173, 230)),
     ("\u{E702}", rgb(0, 122, 255)),
     ("\u{E71D}", rgb(255, 159, 10)),
+    ("\u{E8FB}", rgb(88, 86, 214)),
     ("\u{E895}", rgb(52, 199, 89)),
     ("\u{E771}", rgb(191, 90, 242)),
     ("\u{E8FD}", rgb(255, 159, 10)),
@@ -695,18 +701,18 @@ mod tests {
         assert_eq!((a.scroll, a.armed, a.hover), (0, None, None));
         for (by_date, first) in [(false, "Alpha Éditeur"), (true, "Éditeur Pro")] {
             let rows = apps_rows(&apps, &a.app_query, by_date);
-            assert_eq!(rows.len(), 5);
+            assert_eq!(rows.len(), 4);
             assert!(matches!(&rows[0], Row::Header(s) if s.contains("2 / 3")));
-            assert!(matches!(&rows[3], Row::Item(name, _, Cmd::Uninstall(cmd, _)) if name == first && cmd == &format!("remove {first}")));
+            assert!(matches!(&rows[2], Row::Item(name, _, Cmd::Uninstall(cmd, _)) if name == first && cmd == &format!("remove {first}")));
         }
     }
 
     #[test]
     fn search_includes_late_entries_and_no_match_is_inert() {
         let apps: Vec<_> = (0..501).map(|i| program(&format!("Tool {i:03}"), "")).collect();
-        assert_eq!(apps_rows(&apps, "", false).len(), 504);
-        assert!(matches!(&apps_rows(&apps, "500", false)[3], Row::Item(name, _, _) if name == "Tool 500"));
-        assert!(matches!(&apps_rows(&apps, "missing", false)[..], [Row::Header(_), Row::Item(_, _, Cmd::DefaultApps), Row::Item(_, _, Cmd::AppsSort), Row::Info(_, _)]));
+        assert_eq!(apps_rows(&apps, "", false).len(), 503);
+        assert!(matches!(&apps_rows(&apps, "500", false)[2], Row::Item(name, _, _) if name == "Tool 500"));
+        assert!(matches!(&apps_rows(&apps, "missing", false)[..], [Row::Header(_), Row::Item(_, _, Cmd::AppsSort), Row::Info(_, _)]));
     }
 
     #[test]
@@ -774,10 +780,11 @@ mod tests {
         assert_eq!(os_name("Windows 10 Pro", 26100), "Windows 11 Pro");
         assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
         assert_eq!(gb(16 << 30), "16.0 GB");
-        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (11, 0, 0, 0));
+        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (12, 0, 0, 0));
         assert_eq!(page_for("ms-settings:windowsdefender"), SECURITY_PAGE);
         assert_eq!(page_for("ms-settings:shortcuts"), SHORTCUTS_PAGE);
-        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 7));
+        assert_eq!(page_for("ms-settings:defaultapps"), DEFAULT_APPS_PAGE);
+        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 8));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("update"), page_for("network")), (BT_PAGE, APPS_PAGE, WU_PAGE, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
         assert_eq!((start_page(None), start_page(Some("")), start_page(Some("  ")), start_page(Some("ms-settings:")), start_page(Some(" MS-Settings: "))), (None, None, None, None, None));

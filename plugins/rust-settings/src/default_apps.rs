@@ -1,0 +1,136 @@
+//! rust-settings: the Default apps page. Windows lets only the user change a default, so this page reads the current
+//! handlers (UserChoiceLatest/UserChoice for each extension, and the Image File Execution Options redirects of wintools)
+//! and opens Windows Settings on the app's own page, where one click makes it the default.
+
+use super::*;
+use winrust_common::assoc::{PV_APP, PV_EXTS, PV_PROG, WT_REPLACES, WT_TYPES};
+
+fn program_files() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()))
+}
+
+/// wintools.exe provides WinRust Notepad, WinRust Player and the redirects of Windows' own programs.
+fn wintools_installed() -> bool {
+    program_files().join(r"wintools\wintools.exe").is_file()
+}
+
+fn photoview_installed() -> bool {
+    program_files().join(r"photoview\photoview.exe").is_file()
+}
+
+/// The ProgId the user picked for a type: UserChoiceLatest on newer Windows 11, else UserChoice.
+fn choice(ext: &str) -> Option<String> {
+    let base = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}");
+    sys::string(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest"), "ProgId").or_else(|| sys::string(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice"), "ProgId"))
+}
+
+/// The Debugger value of a program, redirected or not, through Image File Execution Options.
+fn debugger(exe: &str) -> Option<String> {
+    sys::string(HKEY_LOCAL_MACHINE, &format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}"), "Debugger")
+}
+
+/// The user's handler for `ext` is `prog`.
+fn is_ours(prog: &str, choice: Option<&str>) -> bool {
+    choice.is_some_and(|p| p.eq_ignore_ascii_case(prog))
+}
+
+/// The Debugger sends `exe` to wintools.
+fn redirected(dbg: Option<&str>) -> bool {
+    dbg.is_some_and(|d| d.to_ascii_lowercase().contains("wintools.exe"))
+}
+
+/// "Default", "Default for 4 of 6", "Other app" or "Not installed".
+fn status_text(installed: bool, ours: usize, total: usize) -> String {
+    if !installed {
+        return t!("Не установлено", "Not installed", ja: "未インストール", pt: "Não instalado", zh: "未安装", es: "No instalado", de: "Nicht installiert", fr: "Non installé", tr: "Yüklenmedi", tw: "尚未安裝", ko: "설치되지 않음").into();
+    }
+    if ours == total {
+        return t!("По умолчанию", "Default", ja: "既定", pt: "Padrão", zh: "默认", es: "Predeterminada", de: "Standard", fr: "Par défaut", tr: "Varsayılan", tw: "預設", ko: "기본값").into();
+    }
+    if ours == 0 {
+        return t!("Другая программа", "Other app", ja: "別のアプリ", pt: "Outro aplicativo", zh: "其他应用", es: "Otra aplicación", de: "Andere App", fr: "Autre application", tr: "Başka uygulama", tw: "其他應用程式", ko: "다른 앱").into();
+    }
+    tf!("По умолчанию: {} из {}", "Default for {} of {}", ja: "既定: {} / {}", pt: "Padrão para {} de {}", zh: "已默认 {} / {} 项", es: "Predeterminada para {} de {}", de: "Standard für {} von {}", fr: "Par défaut pour {} sur {}", tr: "{} / {} için varsayılan", tw: "預設：{} / {} 項", ko: "{} / {}개 기본값", ours, total)
+}
+
+/// The display name of a handler; its registered name stays the same in every language.
+fn app_label(app: &str) -> String {
+    match app {
+        "WinRust Notepad" => t!("Блокнот WinRust", "WinRust Notepad", ja: "WinRust メモ帳", pt: "WinRust Bloco de Notas", zh: "WinRust 记事本", es: "WinRust Bloc de notas", de: "WinRust Editor", fr: "WinRust Bloc-notes", tr: "WinRust Not Defteri", tw: "WinRust 記事本", ko: "WinRust 메모장").into(),
+        "WinRust Player" => t!("Плеер WinRust", "WinRust Player", ja: "WinRust プレーヤー", pt: "WinRust Reprodutor de Mídia", zh: "WinRust 媒体播放器", es: "WinRust Reproductor multimedia", de: "WinRust Medienwiedergabe", fr: "WinRust Lecteur multimédia", tr: "WinRust Medya Oynatıcı", tw: "WinRust 媒體播放器", ko: "WinRust 미디어 플레이어").into(),
+        "WinRust Photo Viewer" => t!("Просмотр фотографий WinRust", "WinRust Photo Viewer", ja: "WinRust フォト ビューアー", pt: "WinRust Visualizador de Fotos", zh: "WinRust 照片查看器", es: "WinRust Visor de fotos", de: "WinRust Fotoanzeige", fr: "WinRust Visionneuse de photos", tr: "WinRust Fotoğraf Görüntüleyici", tw: "WinRust 相片檢視器", ko: "WinRust 사진 뷰어").into(),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn rows() -> Vec<Row> {
+    let wt = wintools_installed();
+    let mut rows = vec![
+        Row::Header(t!("Windows разрешает менять приложение по умолчанию только пользователю. Нажмите на строку, чтобы открыть её в параметрах Windows.", "Windows lets only the user change a default app. Click a row to open it in Windows Settings.", ja: "既定のアプリはユーザーだけが変更できます。行をクリックすると Windows の設定で開きます。", pt: "O Windows só deixa o usuário mudar o aplicativo padrão. Clique em uma linha para abri-la nas Configurações do Windows.", zh: "Windows 只允许用户更改默认应用。点击一行可在 Windows 设置中打开。", es: "Windows solo permite al usuario cambiar la aplicación predeterminada. Haz clic en una fila para abrirla en Configuración de Windows.", de: "Windows lässt nur den Benutzer die Standard-App ändern. Klicke auf eine Zeile, um sie in den Windows-Einstellungen zu öffnen.", fr: "Windows laisse uniquement l’utilisateur changer l’application par défaut. Cliquez sur une ligne pour l’ouvrir dans les paramètres Windows.", tr: "Varsayılan uygulamayı yalnızca kullanıcı değiştirebilir. Bir satıra tıklayarak Windows Ayarları'nda aç.", tw: "Windows 只允許使用者變更預設應用程式。按一下某列即可在 Windows 設定中開啟。", ko: "Windows에서는 사용자만 기본 앱을 변경할 수 있습니다. 행을 클릭하면 Windows 설정에서 열립니다.").into()),
+        Row::Header(t!("Приложения WinRust", "WinRust apps", ja: "WinRust アプリ", pt: "Aplicativos WinRust", zh: "WinRust 应用", es: "Aplicaciones WinRust", de: "WinRust-Apps", fr: "Applications WinRust", tr: "WinRust uygulamaları", tw: "WinRust 應用程式", ko: "WinRust 앱").into()),
+    ];
+    for (prog, app, _tool, _what, exts) in WT_TYPES {
+        let ours = exts.iter().filter(|e| is_ours(prog, choice(e).as_deref())).count();
+        let status = status_text(wt, ours, exts.len());
+        let label = app_label(app);
+        if wt {
+            rows.push(Row::Item(label, status, Cmd::DefaultApps(app.to_string())));
+        } else {
+            rows.push(Row::Info(label, status));
+        }
+    }
+    let pv = photoview_installed();
+    let ours = PV_EXTS.iter().filter(|e| is_ours(PV_PROG, choice(e).as_deref())).count();
+    let status = status_text(pv, ours, PV_EXTS.len());
+    let label = app_label(PV_APP);
+    if pv {
+        rows.push(Row::Item(label, status, Cmd::DefaultApps(PV_APP.to_string())));
+    } else {
+        rows.push(Row::Info(label, status));
+    }
+    rows.push(Row::Header(t!("Замена программ Windows", "Replaced Windows programs", ja: "置き換えた Windows のプログラム", pt: "Programas do Windows substituídos", zh: "已替换的 Windows 程序", es: "Programas de Windows sustituidos", de: "Ersetzte Windows-Programme", fr: "Programmes Windows remplacés", tr: "Değiştirilen Windows programları", tw: "已取代的 Windows 程式", ko: "대체된 Windows 프로그램").into()));
+    for exe in WT_REPLACES {
+        let status = if !wt {
+            status_text(false, 0, 1)
+        } else if redirected(debugger(exe).as_deref()) {
+            status_text(true, 1, 1)
+        } else {
+            status_text(true, 0, 1)
+        };
+        rows.push(Row::Info(exe.into(), status));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choice_matches_our_progid_in_any_case() {
+        assert!(is_ours("WinRustText", Some("WinRustText")));
+        assert!(is_ours("WinRustText", Some("winrusttext")));
+        assert!(!is_ours("WinRustText", Some("AppX4ztfk9wxr86nxmzzq47px0nh0e58b8fw")));
+        assert!(!is_ours("WinRustText", None));
+    }
+
+    #[test]
+    fn debugger_counts_as_wintools_only_when_it_names_our_exe() {
+        assert!(redirected(Some("\"C:\\Program Files\\wintools\\wintools.exe\"")));
+        assert!(redirected(Some("\"C:\\Program Files\\wintools\\WINTOOLS.EXE\"")));
+        assert!(!redirected(Some("\"C:\\Program Files\\other\\other.exe\"")));
+        assert!(!redirected(None));
+    }
+
+    #[test]
+    fn status_names_whether_our_app_is_the_default() {
+        let partial = status_text(true, 4, 6);
+        assert!(partial.contains('4') && partial.contains('6'));
+        assert_eq!(status_text(true, 6, 6), status_text(true, 1, 1)); // all types are ours
+        assert_eq!(status_text(true, 0, 6), status_text(true, 0, 1)); // another app holds every type
+        assert_eq!(status_text(false, 0, 6), status_text(false, 3, 6)); // not installed hides the count
+        assert_ne!(status_text(true, 6, 6), status_text(true, 0, 6));
+        assert_ne!(status_text(true, 6, 6), status_text(false, 6, 6));
+        assert_ne!(partial, status_text(true, 6, 6));
+    }
+}

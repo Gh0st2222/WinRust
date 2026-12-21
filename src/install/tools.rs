@@ -1,6 +1,7 @@
 //! wiztree, photoview, rust-settings, debloat, purge: small stand-alone tools, one exe each in its own Program Files folder.
 use crate::*;
 use super::wintools_links::{self, WT_LINKS};
+use winrust_common::assoc::{PV_APP, PV_EXTS, PV_PROG, WT_REPLACES, WT_TYPES};
 
 // ---------- wiztree, photoview, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
 
@@ -109,9 +110,6 @@ pub(crate) fn wt_dir() -> PathBuf {
     program_files().join("wintools")
 }
 
-/// Windows' programs that wintools stands in for. mmc.exe: only eventvwr/devmgmt/diskmgmt.msc, the rest passes through.
-const WT_REPLACES: [&str; 5] = ["notepad.exe", "calc.exe", "regedit.exe", "mmc.exe", "wmplayer.exe"];
-
 fn ifeo(exe: &str) -> String {
     format!(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}")
 }
@@ -172,12 +170,6 @@ pub(crate) fn wt_install() -> Result<(), String> {
     soft("Open with", wt_open_with());
     wt_redirect()
 }
-
-/// (ProgID, name in "Open with", tool, what it is, extensions).
-const WT_TYPES: [(&str, &str, &str, &str, &[&str]); 2] = [
-    ("WinRustText", "WinRust Notepad", "notepad", "Text file", &["txt", "log", "ini", "cfg", "md", "env"]),
-    ("WinRustMedia", "WinRust Player", "player", "Media file", &["mp3", "wav", "wma", "m4a", "aac", "flac", "ogg", "opus", "mp4", "m4v", "mkv", "avi", "wmv", "mov", "webm", "3gp"]),
-];
 
 /// "Open with" and Default apps entries; Windows lets only the user pick the default.
 fn wt_open_with() -> Result<(), String> {
@@ -303,10 +295,6 @@ pub(crate) fn wz_uninstall() -> Result<(), String> {
     wz_drop_old();
     Ok(())
 }
-
-pub(crate) const PV_EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"]; // keep in step with photoview's EXTS
-pub(crate) const PV_PROG: &str = "WinRustPhoto";
-pub(crate) const PV_APP: &str = "WinRust Photo Viewer";
 
 /// "Open with" entry and a Default apps entry; the default itself stays the user's choice (Windows does not allow setting it from code).
 pub(crate) fn pv_install() -> Result<(), String> {

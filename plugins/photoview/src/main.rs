@@ -25,7 +25,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub const EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"];
+pub const EXTS: [&str; 11] = winrust_common::assoc::PV_EXTS;
 const WM_IMG: u32 = WM_APP + 1; // lparam = Box<(u32, Result<Img, String>)>
 const WM_SCALED: u32 = WM_APP + 2; // lparam = Box<(u32, cache::ScaleKey, Vec<u8>)>
 const TIMER_HQ: usize = 1;
