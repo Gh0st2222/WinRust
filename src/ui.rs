@@ -1128,7 +1128,8 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
         }
         (3, ID_DEFAULT_APPS) => {
             // the installer runs elevated: explorer.exe opens Settings as the desktop user; one click there sets the default
-            let uri = winrust_common::settings::default_apps_uri(i18n::tables::extra("WinRust Notepad", "WinRust Notepad"));
+            // RegisteredApplications keeps the English name in every UI language
+            let uri = winrust_common::settings::default_apps_uri("WinRust Notepad");
             let _ = Command::new("explorer.exe").arg(uri).spawn();
         }
         (3, ID_BACK) => {
