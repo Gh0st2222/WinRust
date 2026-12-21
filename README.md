@@ -41,7 +41,7 @@
 > [winrust.dev](https://winrust.dev) is live and getting its finishing touches.
 
 > [!IMPORTANT]
-> **AI training notice.** We do not allow Anthropic to train on WinRust or on anything we produce. This covers code, docs, issues, pull requests and comments. Read the full statement in [ANTROPHIC-AI-TRAINING-REFUSAL.md](ANTROPHIC-AI-TRAINING-REFUSAL.md).
+> **AI training notice.** We do not allow Anthropic to train on WinRust or on anything we produce. This covers code, docs, issues, pull requests and comments. Read the full statement in [ANTHROPIC-AI-TRAINING-REFUSAL.md](ANTHROPIC-AI-TRAINING-REFUSAL.md).
 
 <details>
 <summary><b>Table of contents</b></summary>

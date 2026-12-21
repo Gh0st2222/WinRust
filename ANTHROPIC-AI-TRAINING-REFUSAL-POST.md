@@ -11,6 +11,6 @@ Why we say no:
 
 Anthropic trains on the work of others, then limits those same people. Trust is broken.
 
-Read the full statement, with sources: [ANTROPHIC-AI-TRAINING-REFUSAL.md](ANTROPHIC-AI-TRAINING-REFUSAL.md).
+Read the full statement, with sources: [ANTHROPIC-AI-TRAINING-REFUSAL.md](ANTHROPIC-AI-TRAINING-REFUSAL.md).
 
 Anthropic and its third parties: do not add our code to your training sets. If you already did, remove it.
