@@ -604,6 +604,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     let replace = policy.replace;
     let mut native_retry = Instant::now();
     let (mut starts, mut misses, mut dmiss, mut stable, mut killed) = (0, 0, 0, 0, false);
+    let mut last_rekill: Option<Instant> = None;
     let mut runtime_check: Option<Instant> = None;
     let began = Instant::now();
     // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
@@ -652,6 +653,16 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
         let lent = || winrust_common::settings::explorer_lent() || (replace && killed && !winrust_common::proc::shell_explorers().is_empty());
         dmiss = if policy.custom_desktop && desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
         if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
+        // After we ended the shell Explorer, a stray one may come back (Settings, an app, or a restart). End it again,
+        // unless it is only lent by Settings, with a cooldown so we do not thrash.
+        if replace && killed && !lent() {
+            let explorers = winrust_common::proc::shell_explorers();
+            if !explorers.is_empty() && last_rekill.map_or(true, |t| t.elapsed() >= Duration::from_secs(30)) {
+                log(&format!("stray shell explorer detected: {}", explorers.len()));
+                kill_shell_explorer();
+                last_rekill = Some(Instant::now());
+            }
+        }
         if bar_up() { misses = 0; continue; }
         misses += 1;
         if misses < 2 { continue; }
