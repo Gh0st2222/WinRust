@@ -352,9 +352,10 @@ fn kill_shell_explorer() -> bool {
 /// no longer write them, and the overlay then waited forever. Explorer gets through the autostart well within this.
 const AUTOSTART_GRACE: Duration = Duration::from_secs(90);
 
-/// How long Explorer must have started no new program before it may go. It starts the autostart one program at a time,
-/// about a second apart (up to 4 s between the Run keys and the Startup folder on a Windows 10 PC).
-const AUTOSTART_QUIET: Duration = Duration::from_secs(8);
+/// How long Explorer must have started no new program before it may go. It starts the autostart one program at a time
+/// and waits up to 30 s for each GUI app to become idle (`WaitForInputIdle`), so a shorter pause does not mean the pass
+/// is over: 35 s covers that wait and the gap between the Run keys and the Startup folder (#1296).
+const AUTOSTART_QUIET: Duration = Duration::from_secs(35);
 
 /// True once Explorer has begun this session's Run keys and Startup folder. The overlay starts at logon (a scheduled task),
 /// before Explorer gets to them: ending Explorer earlier would lose the user's autostart apps. Explorer writes each marker
@@ -372,14 +373,29 @@ fn session_info() -> String {
     format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}")
 }
 
+/// Writes a volatile value in this session's Explorer key: it must be gone at the next sign-in.
+fn mark_session_value(name: &str) {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_VOLATILE, RegCloseKey, RegCreateKeyExW};
+    let key = wide(&format!(r"{}\{name}", session_info()));
+    let mut h = ptr::null_mut();
+    let rc = unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, ptr::null(), REG_OPTION_VOLATILE, KEY_WRITE, ptr::null(), &mut h, ptr::null_mut()) };
+    if rc == 0 { unsafe { RegCloseKey(h) }; } else { log(&format!("session marker {name} not written: {rc}")); }
+}
+
+fn session_value(name: &str) -> bool {
+    winrust_common::reg::exists(&format!(r"HKCU\{}\{name}", session_info()), None)
+}
+
 /// Tells ShellAppRuntime this session's Run keys are done. Without the marker it runs them itself, including the entries
 /// turned off in Task Manager. Volatile like Explorer's own: it must be gone at the next sign-in.
 fn mark_autostart_done() {
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_VOLATILE, RegCloseKey, RegCreateKeyExW};
-    let key = wide(&format!(r"{}\RunStuffHasBeenRun", session_info()));
-    let mut h = ptr::null_mut();
-    let rc = unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, ptr::null(), REG_OPTION_VOLATILE, KEY_WRITE, ptr::null(), &mut h, ptr::null_mut()) };
-    if rc == 0 { unsafe { RegCloseKey(h) }; } else { log(&format!("autostart marker not written: {rc}")); }
+    mark_session_value("RunStuffHasBeenRun");
+}
+
+/// Our own volatile marker, written after the overlay ends Explorer and starts any autostart entries it missed.
+/// A later overlay start in the same session must not reopen apps the user closed (#1296).
+fn autostart_handled() -> bool {
+    session_value("WinRustAutostartDone")
 }
 
 fn launch(c: &str) {
@@ -496,13 +512,31 @@ fn missing_autostart<'a>(expected: &'a [String], seen: &std::collections::HashSe
     expected.iter().filter(|e| !seen.contains(e.as_str())).map(String::as_str).collect()
 }
 
-/// Explorer may go once it has started the autostart: its markers say so (older builds), or every program we expect is
-/// running and Explorer had its startup delay (~10 s; 30 s when there are entries we cannot watch, such as Startup
-/// folder shortcuts, which it runs in the same pass), or the grace time ran out (an app that starts and quits at once).
-/// In every case Explorer must have started nothing new for `quiet`: ending it in the middle of a pass loses the rest (#159).
-fn may_end_explorer(markers: bool, since_start: Duration, all_running: bool, untracked: usize, quiet: Duration) -> bool {
+/// Explorer may go once every program we expect is running and Explorer had its startup delay (~10 s; 30 s when there
+/// are entries we cannot watch, such as Startup folder shortcuts, which it runs in the same pass), or the grace time ran
+/// out (an app that starts and quits at once). Explorer's own markers do not end the wait: it writes them before its pass,
+/// and it can take 30 s per entry, so only `quiet` (35 s with no new child) shows the pass is done (#159, #1296).
+fn may_end_explorer(since_start: Duration, all_running: bool, untracked: usize, quiet: Duration) -> bool {
     let settle = Duration::from_secs(if untracked > 0 { 30 } else { 15 });
-    quiet >= AUTOSTART_QUIET && (markers || since_start >= AUTOSTART_GRACE || (all_running && since_start >= settle))
+    quiet >= AUTOSTART_QUIET && (since_start >= AUTOSTART_GRACE || (all_running && since_start >= settle))
+}
+
+/// True when ending Explorer missed autostart entries that we must start ourselves: the first handling this session,
+/// and Explorer had not finished its pass before the overlay started. A later start must not reopen closed apps.
+fn fallback_allowed(handled: bool, markers_at_start: bool, explorer_started: bool) -> bool {
+    !handled && (!markers_at_start || explorer_started)
+}
+
+/// Run commands Explorer never started that we must start ourselves after ending Explorer.
+fn fallback_commands(list: &[String], seen: &std::collections::HashSet<String>, relaunch: bool) -> Vec<String> {
+    if !relaunch { return Vec::new(); }
+    list.iter()
+        .filter(|c| {
+            let (exe, _) = expected_autostart(std::slice::from_ref(*c));
+            !exe.is_empty() && !missing_autostart(&exe, seen).is_empty()
+        })
+        .cloned()
+        .collect()
 }
 
 /// When Explorer last started a program: `kids` are its children now, `seen` the ones of the last look. Returns the
@@ -584,7 +618,15 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     let began = Instant::now();
     let mut since = began; // the first of the bar restarts being counted
     // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
-    let (expected, untracked) = if replace { expected_autostart(&autostart()) } else { (vec![], 0) };
+    let (list, expected, untracked) = if replace {
+        let list = autostart();
+        let (expected, untracked) = expected_autostart(&list);
+        (list, expected, untracked)
+    } else {
+        (Vec::new(), Vec::new(), 0)
+    };
+    let handled = replace && autostart_handled();
+    let markers_at_start = replace && startup_run();
     if replace { log(&format!("autostart to wait for: {} exe(s) {:?}, {} other entr(ies)", expected.len(), expected, untracked)); }
     // what the shell Explorer has started so far, and when it last started something (Startup folder shortcuts and Store
     // apps' startup tasks are its children too, even though we cannot name them in advance)
@@ -602,18 +644,20 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
             record_running(&mut seen_procs, &winrust_common::proc::list());
             let missing = missing_autostart(&expected, &seen_procs);
             last = last_start(&mut kids, winrust_common::proc::children(&winrust_common::proc::shell_explorers()), last, Instant::now());
-            if stable >= 3 && may_end_explorer(startup_run(), began.elapsed(), missing.is_empty(), untracked, last.elapsed()) {
+            if stable >= 3 && may_end_explorer(began.elapsed(), missing.is_empty(), untracked, last.elapsed()) {
                 log(&format!("autostart done (markers: {}, after {} s, last start {} s ago, not running: {:?})", startup_run(), began.elapsed().as_secs(), last.elapsed().as_secs(), missing));
                 let ended = kill_shell_explorer();
                 killed = true;
-                // Explorer never got to the Run keys (no marker): start what was never seen running ourselves.
-                // Only at sign-in, when there was an Explorer to end: a later start (after an update) must not reopen closed programs.
-                if ended && !startup_run() {
+                // Explorer wrote its markers before the pass and may have been stopped in the middle of it: start what
+                // it never reached ourselves. Only once per session, and never when it had finished before we started.
+                if ended {
+                    let relaunch = fallback_allowed(handled, markers_at_start, last != began);
                     record_running(&mut seen_procs, &winrust_common::proc::list());
-                    for c in autostart() {
-                        let (exe, _) = expected_autostart(std::slice::from_ref(&c));
-                        if !exe.is_empty() && !missing_autostart(&exe, &seen_procs).is_empty() { launch(&c); }
+                    for c in fallback_commands(&list, &seen_procs, relaunch) {
+                        log(&format!("autostart fallback: {c}"));
+                        launch(&c);
                     }
+                    mark_session_value("WinRustAutostartDone");
                 }
             }
         }
@@ -732,24 +776,40 @@ mod tests {
     use super::{exe_path, may_end_explorer};
     use std::time::Duration;
     #[test]
-    fn ends_explorer_on_markers_or_after_grace() {
-        let (s, q) = (Duration::from_secs, Duration::from_secs(8)); // q: Explorer has started nothing new for 8 s
-        assert!(may_end_explorer(true, s(9), false, 0, q));
-        assert!(!may_end_explorer(false, s(30), false, 0, q)); // something still missing
-        assert!(may_end_explorer(false, s(90), false, 3, q)); // grace over, whatever is missing
+    fn ends_explorer_after_the_pass_or_grace() {
+        let (s, q) = (Duration::from_secs, Duration::from_secs(35)); // q: Explorer has started nothing new for 35 s
+        assert!(!may_end_explorer(s(20), false, 0, q)); // apps are still missing: the grace time must end the wait
+        assert!(may_end_explorer(s(90), false, 0, q)); // grace over, whatever is missing
+        assert!(may_end_explorer(s(90), false, 3, q));
         // everything we watch is running: after Explorer's startup delay, longer with shortcuts we cannot watch
-        assert!(!may_end_explorer(false, s(9), true, 0, q));
-        assert!(may_end_explorer(false, s(15), true, 0, q));
-        assert!(!may_end_explorer(false, s(20), true, 1, q));
-        assert!(may_end_explorer(false, s(30), true, 1, q));
+        assert!(!may_end_explorer(s(9), true, 0, q));
+        assert!(may_end_explorer(s(15), true, 0, q));
+        assert!(!may_end_explorer(s(20), true, 1, q));
+        assert!(may_end_explorer(s(30), true, 1, q));
     }
     #[test]
     fn waits_while_explorer_still_starts_programs() {
-        // #159: the markers are written before Explorer starts the programs; ending it then lost the rest of the pass
+        // #159, #1296: Explorer writes the markers before the Run entries and can wait 30 s for one app to become idle
         let recent = Duration::from_secs(2);
-        assert!(!may_end_explorer(true, Duration::from_secs(20), true, 0, recent));
-        assert!(!may_end_explorer(false, Duration::from_secs(90), false, 0, recent));
-        assert!(!may_end_explorer(false, Duration::from_secs(30), true, 1, recent));
+        let slow = Duration::from_secs(30); // less than AUTOSTART_QUIET (35 s)
+        assert!(!may_end_explorer(Duration::from_secs(20), true, 0, recent));
+        assert!(!may_end_explorer(Duration::from_secs(90), false, 0, recent));
+        assert!(!may_end_explorer(Duration::from_secs(30), true, 1, recent));
+        assert!(!may_end_explorer(Duration::from_secs(30), true, 0, slow));
+        assert!(may_end_explorer(Duration::from_secs(30), true, 0, Duration::from_secs(35)));
+    }
+    #[test]
+    fn starts_entries_explorer_never_reached() {
+        use super::{fallback_allowed, fallback_commands};
+        let list = [r"C:\a\x.exe".to_string(), r"C:\b\y.exe /bg".to_string(), r#""C:\Startup\missing.lnk""#.to_string(), "script.bat".to_string()];
+        let mut seen = std::collections::HashSet::new();
+        seen.insert("x.exe".to_string());
+        assert_eq!(fallback_commands(&list, &seen, true), [r"C:\b\y.exe /bg".to_string()]);
+        assert!(fallback_commands(&list, &seen, false).is_empty());
+        assert!(fallback_allowed(false, false, false)); // sign-in, before Explorer's pass
+        assert!(fallback_allowed(false, true, true)); // Explorer was in the middle of its pass
+        assert!(!fallback_allowed(true, false, true)); // already handled this session
+        assert!(!fallback_allowed(false, true, false)); // Explorer finished before we started
     }
     #[test]
     fn notices_each_program_explorer_starts() {
