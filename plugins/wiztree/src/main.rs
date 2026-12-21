@@ -2,7 +2,7 @@
 // wiztree [X:]  Disk usage treemap on the NTFS MFT (the same reader as rs-du, from winrust-common).
 // Click a folder: go in. Right click / Backspace: up. Click a file: show it in Explorer. Tab: next drive. F5: rescan. Esc: quit.
 // Needs admin (raw volume); starts itself elevated (UAC) when it is not.
-// shortcuts: one level of the tree at a time, the 300 biggest items; a folder's own index size is not counted (see common/src/mft.rs).
+// shortcuts: one level of the tree at a time, expand Other to see smaller entries; a folder's own index size is not counted (see common/src/mft.rs).
 use winrust_common::{t, tf};
 use winrust_common::mft::*;
 use std::{cell::RefCell, collections::HashMap, ptr::{null, null_mut}};
@@ -38,9 +38,37 @@ fn build(recs: HashMap<u32, Rec>) -> Tree {
         }
     }
     for v in kids.values_mut() {
-        v.sort_by_key(|id| std::cmp::Reverse(tot[id]));
+        v.sort_by_key(|id| (std::cmp::Reverse(tot[id]), *id));
     }
     Tree { recs, tot, kids }
+}
+
+// ROOT never occurs in kids, so it can represent the remaining siblings within a layout.
+const OTHER: u32 = ROOT;
+
+#[derive(Default)]
+struct Page {
+    items: Vec<(u32, u64)>,
+    rest: u64,
+    count: usize,
+}
+
+fn page(t: &Tree, dir: u32, offset: usize) -> Page {
+    let ids = t.kids.get(&dir).and_then(|v| v.get(offset..)).unwrap_or_default();
+    let (shown, rest) = ids.split_at(if ids.len() > MAX_CELLS { MAX_CELLS - 1 } else { ids.len() });
+    let mut items: Vec<_> = shown.iter().map(|&id| (id, t.tot[&id])).collect();
+    let bytes = rest.iter().map(|id| t.tot[id]).sum();
+    if !rest.is_empty() {
+        let at = items.partition_point(|&(_, size)| size >= bytes);
+        items.insert(at, (OTHER, bytes));
+    }
+    Page { items, rest: bytes, count: rest.len() }
+}
+
+fn other(count: usize) -> String {
+    let label = t!("Остальное", "Other", ja: "その他", pt: "Outros", zh: "其他", cs: "Ostatní", es: "Otros",
+        de: "Sonstige", fr: "Autres", tr: "Diğer", tw: "其他", ko: "기타");
+    format!("{label} ({count})")
 }
 
 #[derive(Default)]
@@ -48,6 +76,9 @@ struct App {
     tree: Option<Tree>,
     drive: char,
     cur: u32,
+    offset: usize,
+    history: Vec<(u32, usize)>,
+    page: Option<Page>,
     status: String,
     cells: Vec<(RECT, u32)>,
     hot: Option<usize>,
@@ -55,6 +86,30 @@ struct App {
     font: isize,
     scan: usize, // the newest scan: an older one that finishes later is dropped
 }
+impl App {
+    fn navigate(&mut self, dir: u32, offset: usize) {
+        (self.cur, self.offset, self.page, self.hot) = (dir, offset, None, None);
+        self.cells.clear();
+    }
+
+    fn enter(&mut self, id: u32) {
+        self.history.push((self.cur, self.offset));
+        if id == OTHER { self.navigate(self.cur, self.offset + MAX_CELLS - 1); }
+        else { self.navigate(id, 0); }
+    }
+
+    fn back(&mut self) {
+        if let Some((dir, offset)) = self.history.pop() {
+            self.navigate(dir, offset);
+        }
+    }
+
+    fn hit(&self, lp: LPARAM) -> Option<usize> {
+        let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+        self.cells.iter().position(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    }
+}
+
 thread_local! { static APP: RefCell<App> = RefCell::new(App { drive: 'C', cur: ROOT, dpi: 96, ..Default::default() }) }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -129,7 +184,9 @@ fn fixed_drives() -> Vec<char> {
 
 fn rescan(hwnd: HWND, drive: char) {
     let n = APP.with_borrow_mut(|a| {
-        (a.tree, a.drive, a.cur, a.hot, a.cells) = (None, drive, ROOT, None, vec![]);
+        a.history.clear();
+        a.navigate(ROOT, 0);
+        (a.tree, a.drive) = (None, drive);
         a.status = tf!("Чтение MFT диска {drive}: ...", "Reading the MFT of {drive}: ...", ja: "ドライブ {drive}: の MFT を読み込んでいます...", pt: "Lendo a MFT de {drive}: ...", zh: "正在读取 {drive}: 的 MFT…", es: "Leyendo la MFT de {drive}: ...", de: "MFT von {drive} wird gelesen: ...", fr: "Lecture de la MFT de {drive}…", tr: "{drive} sürücüsünün MFT'si okunuyor: ...", tw: "正在讀取 {drive}: 的 MFT…");
         a.scan += 1;
         a.scan
@@ -181,15 +238,21 @@ unsafe fn paint(hwnd: HWND) {
             let mut foot = a.status.clone();
             if let Some(t) = &a.tree {
                 head = path_of(&t.recs, a.cur, a.drive).0;
-                let items: Vec<(u32, u64)> = t.kids.get(&a.cur).map_or(vec![], |v| v.iter().take(MAX_CELLS).map(|&id| (id, t.tot[&id])).collect());
+                let view = a.page.get_or_insert_with(|| page(t, a.cur, a.offset));
+                let label = other(view.count);
                 let pad = 8.0 * k;
-                for (id, r) in squarify(&items, (pad, top as f64, w as f64 - 2.0 * pad, (h - top - bot) as f64 - pad)) {
+                for (id, r) in squarify(&view.items, (pad, top as f64, w as f64 - 2.0 * pad, (h - top - bot) as f64 - pad)) {
                     a.cells.push((RECT { left: r[0] as i32, top: r[1] as i32, right: r[2] as i32, bottom: r[3] as i32 }, id));
                 }
                 for (n, (c, id)) in a.cells.iter().enumerate() {
-                    let rec = &t.recs[id];
+                    let (name, size, tint) = if *id == OTHER {
+                        (&label, view.rest, rgb(86, 99, 121))
+                    } else {
+                        let rec = &t.recs[id];
+                        (&rec.name, t.tot[id], color(&rec.name, rec.dir))
+                    };
                     let inner = RECT { left: c.left + 1, top: c.top + 1, right: c.right - 1, bottom: c.bottom - 1 };
-                    fill(&inner, color(&rec.name, rec.dir));
+                    fill(&inner, tint);
                     if a.hot == Some(n) {
                         let b = CreateSolidBrush(rgb(255, 255, 255));
                         FrameRect(mem, &inner, b);
@@ -197,12 +260,18 @@ unsafe fn paint(hwnd: HWND) {
                     }
                     if inner.right - inner.left > (70.0 * k) as i32 && inner.bottom - inner.top > (34.0 * k) as i32 {
                         let r = RECT { left: inner.left + 6, top: inner.top + 4, right: inner.right - 4, bottom: inner.bottom - 2 };
-                        text(&format!("{}\n{}", rec.name, human(t.tot[id])), r, rgb(255, 255, 255), DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+                        text(&format!("{}\n{}", name, human(size)), r, rgb(255, 255, 255), DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
                     }
                 }
                 let size = t.tot.get(&a.cur).copied().unwrap_or(0); // ROOT has its total too: no walk on every repaint
-                head = format!("{head}    {}", human(size));
+                if a.offset != 0 {
+                    let bytes: u64 = view.items.iter().map(|i| i.1).sum();
+                    head = format!("{head}    {}    {}", other(t.kids[&a.cur].len() - a.offset), human(bytes));
+                } else {
+                    head = format!("{head}    {}", human(size));
+                }
                 foot = match a.hot.and_then(|n| a.cells.get(n)) {
+                    Some((_, OTHER)) => format!("{label}    {}", human(view.rest)),
                     Some((_, id)) => format!("{}    {}", path_of(&t.recs, *id, a.drive).0, human(t.tot[id])),
                     None => {
                         use winrust_common::shortcuts::{get, Action};
@@ -240,12 +309,7 @@ fn footer_hint(up: winrust_common::shortcuts::Shortcut, drive: winrust_common::s
 }
 
 fn up(hwnd: HWND) {
-    APP.with_borrow_mut(|a| {
-        if let (Some(t), true) = (&a.tree, a.cur != ROOT) {
-            a.cur = t.recs.get(&a.cur).map_or(ROOT, |r| r.parent);
-            a.hot = None;
-        }
-    });
+    APP.with_borrow_mut(App::back);
     unsafe { InvalidateRect(hwnd, null(), 0) };
 }
 
@@ -286,9 +350,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_MOUSEMOVE => {
-                let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
                 let changed = APP.with_borrow_mut(|a| {
-                    let n = a.cells.iter().position(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+                    let n = a.hit(lp);
                     std::mem::replace(&mut a.hot, n) != n
                 });
                 if changed {
@@ -299,12 +362,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_LBUTTONDOWN => {
                 let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
                 let act = APP.with_borrow_mut(|a| {
-                    let id = a.hot.and_then(|n| a.cells.get(n))?.1;
+                    let id = a.cells[a.hit(lp)?].1;
+                    if id == OTHER {
+                        a.enter(id);
+                        return None;
+                    }
                     let t = a.tree.as_ref()?;
                     let path = path_of(&t.recs, id, a.drive).0;
                     if t.recs[&id].dir && !ctrl {
                         // Click: open folder
-                        (a.cur, a.hot) = (id, None);
+                        a.enter(id);
                         None
                     } else {
                         // Ctrl+Click: reveal in Explorer
@@ -451,6 +518,52 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn back_restores_overflow_page_and_invalidates_old_targets() {
+        let mut a = App { cur: ROOT, ..Default::default() };
+        a.cells.push((RECT { left: 10, top: 10, right: 40, bottom: 40 }, OTHER));
+        assert_eq!(a.hit((20 << 16) | 20), Some(0));
+        assert_eq!(a.hit((20 << 16) | 40), None);
+        a.enter(OTHER);
+        assert!(a.cells.is_empty());
+        a.enter(OTHER);
+        a.enter(42);
+        assert_eq!((a.cur, a.offset), (42, 0));
+        a.page = Some(Page::default());
+        a.back();
+        assert!(a.page.is_none());
+        assert_eq!((a.cur, a.offset), (ROOT, 598));
+        a.back();
+        assert_eq!((a.cur, a.offset), (ROOT, 299));
+        a.back();
+        a.back();
+        assert_eq!((a.cur, a.offset), (ROOT, 0));
+    }
+
+    #[test]
+    fn overflow_preserves_bytes_and_reaches_each_child_once() {
+        for count in [0, 1, 299, 300, 301, 599, 600, 3939] {
+            let t = build((0..count).map(|i| (100 + i, Rec {
+                parent: ROOT, name: i.to_string(), dir: false, alloc: u64::from(i + 1), logical: 0,
+            })).collect());
+            let mut seen = std::collections::HashSet::new();
+            let mut bytes = t.tot.get(&ROOT).copied().unwrap_or_default();
+            loop {
+                let v = page(&t, ROOT, seen.len());
+                assert!(v.items.len() <= MAX_CELLS);
+                assert!(v.items.windows(2).all(|w| w[0].1 >= w[1].1));
+                assert_eq!(v.items.iter().map(|i| i.1).sum::<u64>(), bytes);
+                assert_eq!(v.count > 0, count as usize - seen.len() > MAX_CELLS);
+                for (id, size) in v.items {
+                    if id != OTHER { assert!(seen.insert(id)); bytes -= size; }
+                }
+                assert_eq!(bytes, v.rest);
+                if v.count == 0 { break; }
+            }
+            assert_eq!(seen.len(), count as usize);
+        }
+    }
 
     #[test]
     fn treemap_fills_the_rect_and_keeps_size_ratios() {
