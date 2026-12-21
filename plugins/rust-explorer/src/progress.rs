@@ -34,6 +34,7 @@ struct Snap {
     total_bytes: u64,
     pct: u32,
     done: bool,
+    failed: bool,
     cancelled: bool,
     paused: bool,
     speed: u64,
@@ -59,7 +60,7 @@ unsafe fn bring_to_front(h: HWND) {
 
 /// Show the dialog for a new job. Resets the completed state and brings the window to the front.
 pub(super) unsafe fn show(what: &str) {
-    SNAP.replace(Some(Snap { what: what.to_string(), current: String::new(), files: 0, total_files: 0, bytes: 0, total_bytes: 0, pct: 0, done: false, cancelled: false, paused: false, speed: 0, eta: None }));
+    SNAP.replace(Some(Snap { what: what.to_string(), current: String::new(), files: 0, total_files: 0, bytes: 0, total_bytes: 0, pct: 0, done: false, failed: false, cancelled: false, paused: false, speed: 0, eta: None }));
     HOVER.set(0);
     DONE_AT.set(None);
     let old = WINDOW.get();
@@ -103,7 +104,7 @@ unsafe fn tick() -> bool {
         }));
         SNAP.replace(Some(Snap {
             what: s.what, current: s.current, files: s.files, total_files: s.total_files, bytes: s.bytes, total_bytes: s.total_bytes,
-            pct: s.pct, done: false, cancelled: false, paused: s.paused, speed: s.speed, eta: s.eta,
+            pct: s.pct, done: false, failed: false, cancelled: false, paused: s.paused, speed: s.speed, eta: s.eta,
         }));
         changed
     } else {
@@ -113,7 +114,10 @@ unsafe fn tick() -> bool {
             if let Some(snap) = s.as_mut() {
                 if !snap.done {
                     snap.done = true;
-                    if cancelled { snap.cancelled = true; } else { snap.pct = 100; } // keep the stopped percentage when cancelled
+                    let failed = jobs::last_failed();
+                    if cancelled { snap.cancelled = true; }
+                    else if failed { snap.failed = true; } // keep the partial percentage on failure
+                    else { snap.pct = 100; }
                     snap.paused = false;
                     snap.current.clear();
                     snap.eta = None;
@@ -196,7 +200,7 @@ unsafe fn paint(hw: HWND) {
     let (f_head, f_body, f_small) = (ui::font(17, 600, ui::ui_face()) as HFONT, ui::font(13, 400, ui::ui_face()) as HFONT, ui::font(12, 400, ui::ui_face()) as HFONT);
     let snap = SNAP.with_borrow(|s| s.clone()).unwrap_or(Snap {
         what: t!("Выполнение операции", "Working…", ja: "処理中…", pt: "Trabalhando…", zh: "正在执行操作…", es: "Trabajando…", de: "Arbeiten…", fr: "Opération en cours…", tr: "Çalışılıyor…", tw: "正在執行操作…").to_string(),
-        current: String::new(), files: 0, total_files: 0, bytes: 0, total_bytes: 0, pct: 0, done: false, cancelled: false, paused: false, speed: 0, eta: None,
+        current: String::new(), files: 0, total_files: 0, bytes: 0, total_bytes: 0, pct: 0, done: false, failed: false, cancelled: false, paused: false, speed: 0, eta: None,
     });
     let pad = ui::sc(24);
     let top = ui::sc(16);
@@ -204,6 +208,8 @@ unsafe fn paint(hw: HWND) {
     let ofh = SelectObject(dc, f_head);
     let title = if snap.done && snap.cancelled {
         t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消", es: "Cancelado", de: "Abgebrochen", fr: "Annulé", tr: "İptal edildi", tw: "已取消").to_string()
+    } else if snap.done && snap.failed {
+        t!("Не удалось", "Failed", ja: "失敗", pt: "Falhou", zh: "失败", es: "Falló", de: "Fehlgeschlagen", fr: "Échec", tr: "Başarısız", tw: "失敗").to_string()
     } else if snap.done {
         t!("Готово", "Completed", ja: "完了", pt: "Concluído", zh: "已完成", es: "Completado", de: "Abgeschlossen", fr: "Terminé", tr: "Tamamlandı", tw: "已完成").to_string()
     } else {

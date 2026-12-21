@@ -74,6 +74,7 @@ impl Progress {
 static JOB: Mutex<Option<Arc<Progress>>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static LAST_CANCELLED: AtomicBool = AtomicBool::new(false); // the last finished job was cancelled: the dialog says so
+static LAST_FAILED: AtomicBool = AtomicBool::new(false); // the last finished job failed: the dialog says so
 
 /// The status line text while a job runs.
 pub fn status_text() -> Option<String> {
@@ -151,6 +152,10 @@ pub fn last_cancelled() -> bool {
     LAST_CANCELLED.load(Relaxed)
 }
 
+pub fn last_failed() -> bool {
+    LAST_FAILED.load(Relaxed)
+}
+
 /// Whether the running job is paused.
 pub fn paused() -> bool {
     JOB.lock().unwrap().as_ref().is_some_and(|p| p.is_paused())
@@ -197,6 +202,7 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<JobProduct,
     }
     let p = Progress::new(what);
     LAST_CANCELLED.store(false, Relaxed);
+    LAST_FAILED.store(false, Relaxed);
     *JOB.lock().unwrap() = Some(p.clone());
     unsafe { super::progress::show(&p.what); } // the progress dialog reads JOB on its own timer
     let ticker = std::thread::spawn({
@@ -213,6 +219,7 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<JobProduct,
     std::thread::spawn(move || {
         let r = f(&p);
         LAST_CANCELLED.store(p.cancelled(), Relaxed);
+        LAST_FAILED.store(r.is_err(), Relaxed);
         *JOB.lock().unwrap() = None;
         RUNNING.store(false, Relaxed);
         let _ = ticker.join();
