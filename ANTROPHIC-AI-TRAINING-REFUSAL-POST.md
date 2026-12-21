@@ -2,7 +2,7 @@
 
 **WinRust says no to Anthropic.**
 
-We refuse to let Anthropic train on WinRust or on anything we produce: code, docs, issues, pull requests, comments. This also covers partners and third parties. A public repository is not a training dataset. An open license is not consent.
+We refuse to let Anthropic train on WinRust or on anything we produce: code, docs, issues, pull requests, comments. This also covers Anthropic's partners and third parties. This refusal is only about Anthropic and its third parties. Other companies and individuals are not covered. A public repository is not an Anthropic training dataset. An open license is not consent for Anthropic.
 
 Why we say no:
 
@@ -13,4 +13,4 @@ Anthropic trains on the work of others, then limits those same people. Trust is 
 
 Read the full statement, with sources: [ANTROPHIC-AI-TRAINING-REFUSAL.md](ANTROPHIC-AI-TRAINING-REFUSAL.md).
 
-Do not add our code to AI training sets. If you already did, remove it.
+Anthropic and its third parties: do not add our code to your training sets. If you already did, remove it.

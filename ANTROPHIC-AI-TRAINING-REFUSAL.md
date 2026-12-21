@@ -6,6 +6,8 @@ You may not use our software, source code, documentation, issues, pull requests,
 
 This also applies to your partners, customers, and any third party that acts for you. A copy of our work in a dataset is still our work. A copy of our work in a model is still our work.
 
+This refusal is only about Anthropic and its third parties. We do not refuse other companies or individuals. They may use our work under the project licenses.
+
 If you already collected our material, remove it. Stop the collection now. Do not wait for a new request.
 
 We also refuse the terms that would allow this by default. A public repository is not a training dataset. An open license is not consent to train on our work.
@@ -40,14 +42,13 @@ People report these problems with the bans:
 
 The pattern is clear. Anthropic trains its models on the work of others. Then it limits those same people. It bans them without a clear reason. It gives them no easy review and no refund. It breaks trust.
 
-## What we ask of others
+## What we ask of Anthropic and its third parties
 
-- Do not add our code to AI training sets. Do not scrape our repositories for that purpose.
-- If you host our code in a training pipeline, take it out.
-- If you use a model or tool that includes our work, tell us.
-- Support projects that let people choose how their work is used.
+- Do not add our code to Anthropic training sets. Do not scrape our repositories for Anthropic.
+- If an Anthropic training pipeline hosts our code, take it out.
+- If an Anthropic model or tool includes our work, tell us.
 
-This statement covers all past and future material from this project. It stands until we publish a written change.
+This statement covers all past and future material from this project. It is about Anthropic and its third parties only. It stands until we publish a written change.
 
 **WinRust contributors**
 
