@@ -63,41 +63,48 @@ fn app_label(app: &str) -> String {
     }
 }
 
+/// Every handler goes to the group it needs: needing setup first, then not installed, then already done.
 pub(super) fn rows() -> Vec<Row> {
     let wt = wintools_installed();
-    let mut rows = vec![
-        Row::Header(t!("Windows разрешает менять приложение по умолчанию только пользователю. Нажмите на строку, чтобы открыть её в параметрах Windows.", "Windows lets only the user change a default app. Click a row to open it in Windows Settings.", ja: "既定のアプリはユーザーだけが変更できます。行をクリックすると Windows の設定で開きます。", pt: "O Windows só deixa o usuário mudar o aplicativo padrão. Clique em uma linha para abri-la nas Configurações do Windows.", zh: "Windows 只允许用户更改默认应用。点击一行可在 Windows 设置中打开。", es: "Windows solo permite al usuario cambiar la aplicación predeterminada. Haz clic en una fila para abrirla en Configuración de Windows.", de: "Windows lässt nur den Benutzer die Standard-App ändern. Klicke auf eine Zeile, um sie in den Windows-Einstellungen zu öffnen.", fr: "Windows laisse uniquement l’utilisateur changer l’application par défaut. Cliquez sur une ligne pour l’ouvrir dans les paramètres Windows.", tr: "Varsayılan uygulamayı yalnızca kullanıcı değiştirebilir. Bir satıra tıklayarak Windows Ayarları'nda aç.", tw: "Windows 只允許使用者變更預設應用程式。按一下某列即可在 Windows 設定中開啟。", ko: "Windows에서는 사용자만 기본 앱을 변경할 수 있습니다. 행을 클릭하면 Windows 설정에서 열립니다.").into()),
-        Row::Header(t!("Приложения WinRust", "WinRust apps", ja: "WinRust アプリ", pt: "Aplicativos WinRust", zh: "WinRust 应用", es: "Aplicaciones WinRust", de: "WinRust-Apps", fr: "Applications WinRust", tr: "WinRust uygulamaları", tw: "WinRust 應用程式", ko: "WinRust 앱").into()),
-    ];
+    let (mut todo, mut missing, mut good): (Vec<Row>, Vec<Row>, Vec<Row>) = (vec![], vec![], vec![]);
+    let mut add = |label: String, status: String, done: bool, installed: bool, app: Option<&'static str>| {
+        if !installed {
+            missing.push(Row::State(label, status, Tone::Off));
+        } else if done {
+            good.push(match app {
+                Some(a) => Row::Item(label, status, Cmd::DefaultApps(a.to_string(), true)),
+                None => Row::State(label, status, Tone::Good),
+            });
+        } else {
+            todo.push(match app {
+                Some(a) => Row::Item(label, status, Cmd::DefaultApps(a.to_string(), false)),
+                None => Row::State(label, status, Tone::Todo),
+            });
+        }
+    };
     for (prog, app, _tool, _what, exts) in WT_TYPES {
         let ours = exts.iter().filter(|e| is_ours(prog, choice(e).as_deref())).count();
-        let status = status_text(wt, ours, exts.len());
-        let label = app_label(app);
-        if wt {
-            rows.push(Row::Item(label, status, Cmd::DefaultApps(app.to_string())));
-        } else {
-            rows.push(Row::Info(label, status));
-        }
+        add(app_label(app), status_text(wt, ours, exts.len()), ours == exts.len(), wt, Some(app));
     }
     let pv = photoview_installed();
     let ours = PV_EXTS.iter().filter(|e| is_ours(PV_PROG, choice(e).as_deref())).count();
-    let status = status_text(pv, ours, PV_EXTS.len());
-    let label = app_label(PV_APP);
-    if pv {
-        rows.push(Row::Item(label, status, Cmd::DefaultApps(PV_APP.to_string())));
-    } else {
-        rows.push(Row::Info(label, status));
-    }
-    rows.push(Row::Header(t!("Замена программ Windows", "Replaced Windows programs", ja: "置き換えた Windows のプログラム", pt: "Programas do Windows substituídos", zh: "已替换的 Windows 程序", es: "Programas de Windows sustituidos", de: "Ersetzte Windows-Programme", fr: "Programmes Windows remplacés", tr: "Değiştirilen Windows programları", tw: "已取代的 Windows 程式", ko: "대체된 Windows 프로그램").into()));
+    add(app_label(PV_APP), status_text(pv, ours, PV_EXTS.len()), ours == PV_EXTS.len(), pv, Some(PV_APP));
     for exe in WT_REPLACES {
-        let status = if !wt {
-            status_text(false, 0, 1)
-        } else if redirected(debugger(exe).as_deref()) {
-            status_text(true, 1, 1)
-        } else {
-            status_text(true, 0, 1)
-        };
-        rows.push(Row::Info(exe.into(), status));
+        let done = redirected(debugger(exe).as_deref());
+        add(exe.to_string(), status_text(wt, done as usize, 1), done, wt, None);
+    }
+    let mut rows = vec![Row::Header(t!("Windows разрешает менять приложение по умолчанию только пользователю. Нажмите на строку, чтобы открыть её в параметрах Windows.", "Windows lets only the user change a default app. Click a row to open it in Windows Settings.", ja: "既定のアプリはユーザーだけが変更できます。行をクリックすると Windows の設定で開きます。", pt: "O Windows só deixa o usuário mudar o aplicativo padrão. Clique em uma linha para abri-la nas Configurações do Windows.", zh: "Windows 只允许用户更改默认应用。点击一行可在 Windows 设置中打开。", es: "Windows solo permite al usuario cambiar la aplicación predeterminada. Haz clic en una fila para abrirla en Configuración de Windows.", de: "Windows lässt nur den Benutzer die Standard-App ändern. Klicke auf eine Zeile, um sie in den Windows-Einstellungen zu öffnen.", fr: "Windows laisse uniquement l’utilisateur changer l’application par défaut. Cliquez sur une ligne pour l’ouvrir dans les paramètres Windows.", tr: "Varsayılan uygulamayı yalnızca kullanıcı değiştirebilir. Bir satıra tıklayarak Windows Ayarları'nda aç.", tw: "Windows 只允許使用者變更預設應用程式。按一下某列即可在 Windows 設定中開啟。", ko: "Windows에서는 사용자만 기본 앱을 변경할 수 있습니다. 행을 클릭하면 Windows 설정에서 열립니다.").into())];
+    if !todo.is_empty() {
+        rows.push(Row::Header(tf!("Требуется настроить: {}", "Needs setup: {}", ja: "要設定: {}", pt: "Precisa de configuração: {}", zh: "需要设置：{}", es: "Falta configurar: {}", de: "Einrichtung nötig: {}", fr: "À configurer\u{00a0}: {}", tr: "Ayarlanması gereken: {}", tw: "需要設定：{}", ko: "설정 필요: {}", todo.len())));
+        rows.extend(todo);
+    }
+    if !missing.is_empty() {
+        rows.push(Row::Header(tf!("Не установлено: {}", "Not installed: {}", ja: "未インストール: {}", pt: "Não instalados: {}", zh: "未安装：{}", es: "No instalados: {}", de: "Nicht installiert: {}", fr: "Non installés\u{00a0}: {}", tr: "Yüklenmeyenler: {}", tw: "尚未安裝：{}", ko: "설치되지 않음: {}", missing.len())));
+        rows.extend(missing);
+    }
+    if !good.is_empty() {
+        rows.push(Row::Header(tf!("Уже настроено: {}", "Set up: {}", ja: "設定済み: {}", pt: "Configurados: {}", zh: "已设置：{}", es: "Configurados: {}", de: "Eingerichtet: {}", fr: "Configurés\u{00a0}: {}", tr: "Ayarlanmış: {}", tw: "已設定：{}", ko: "설정됨: {}", good.len())));
+        rows.extend(good);
     }
     rows
 }

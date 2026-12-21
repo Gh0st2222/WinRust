@@ -91,6 +91,8 @@ enum Row {
     /// A visible Wi-Fi network and its status text: a click connects (asking for a password when it has no profile),
     /// a right click disconnects or forgets a saved one.
     Wifi(wifi::Net, String),
+    /// A non-clickable status row of the Default apps page: label, status text, colour (green check: done).
+    State(String, String, Tone),
     /// A right-click menu extension: its switch blocks or unblocks the CLSID.
     Menu(menu::Entry),
     /// An optional Windows update (id, title, picked): its switch picks it for "Install selected".
@@ -101,6 +103,14 @@ enum Row {
     Swatches(u8),
     /// One of the four slots of the wallpaper's picture, drawn like `Arrange`.
     Preview(u8),
+}
+
+/// How a `Row::State` shows its value: good (green with a check), needs setup (accent), or not installed / inactive (dim).
+#[derive(Clone, Copy)]
+enum Tone {
+    Good,
+    Todo,
+    Off,
 }
 
 #[derive(Clone, Copy)]
@@ -184,8 +194,8 @@ enum Cmd {
     ResetColors,
     UiFont,
     ResetUiFont,
-    /// Opens Windows Settings > Default apps on the page of this registered app.
-    DefaultApps(String),
+    /// Opens Windows Settings > Default apps on the page of this registered app; `true`: it is already the default.
+    DefaultApps(String, bool),
     /// Defender's command line tool with these arguments.
     Defender(&'static [&'static str]),
     /// Opens a Windows Security (`windowsdefender://`) page directly.
