@@ -202,6 +202,7 @@ pub(super) fn set_icons_hidden(hide: bool) {
     unsafe {
         if !hide { place_desk_list(list); }
         ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW });
+        desk::check_live(GetParent(list), list);
         if !hide { desk_alpha::request_render(list); }
     }
 }

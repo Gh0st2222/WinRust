@@ -322,10 +322,54 @@ pub unsafe fn spawn_workerw(h: HWND) {
     SetTimer(h, 9, 150, None);
 }
 
+/// A web wallpaper can consume right clicks when hiding the desktop list exposes WorkerW.
+/// Use our otherwise empty DefView as a nearly transparent hit surface, like the live icon list.
+/// Only cover wallpaper monitors, leaving smaller interactive widgets and uncovered screens alone.
+unsafe fn wallpaper_input(h: HWND, list: HWND, screens: &[RECT], widgets: &[RECT]) {
+    use windows_sys::Win32::Graphics::Gdi::{DeleteObject, SetWindowRgn};
+    let view = FindWindowExW(h, ptr::null_mut(), w("SHELLDLL_DefView").as_ptr(), ptr::null());
+    if view.is_null() { return; }
+    if screens.is_empty() || GetWindowLongW(list, GWL_STYLE) as u32 & WS_VISIBLE != 0 {
+        if IsWindowVisible(view) != 0 { ShowWindow(view, SW_HIDE); }
+        return;
+    }
+    let region = wallpaper_region(screens, widgets);
+    if region.is_null() { return; }
+    let mut rc = RECT::default();
+    GetClientRect(h, &mut rc);
+    if SetWindowRgn(view, region, 0) == 0 { DeleteObject(region); return; }
+    if SetLayeredWindowAttributes(view, 0, 1, LWA_ALPHA) != 0 {
+        SetWindowPos(view, HWND_TOP, 0, 0, rc.right, rc.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+unsafe fn wallpaper_region(screens: &[RECT], widgets: &[RECT]) -> windows_sys::Win32::Graphics::Gdi::HRGN {
+    use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRectRgnIndirect, DeleteObject, RGN_DIFF, RGN_OR};
+    let region = CreateRectRgn(0, 0, 0, 0);
+    if region.is_null() { return ptr::null_mut(); }
+    for (rects, op) in [(screens, RGN_OR), (widgets, RGN_DIFF)] {
+        for r in rects {
+            let part = CreateRectRgnIndirect(r);
+            if part.is_null() { DeleteObject(region); return ptr::null_mut(); }
+            let ok = CombineRgn(region, region, part, op);
+            DeleteObject(part);
+            if ok == 0 { DeleteObject(region); return ptr::null_mut(); }
+        }
+    }
+    region
+}
+
+unsafe fn web_wallpaper(child: HWND) -> bool {
+    // Wallpaper Engine's native DX11 scene already forwards context menus. Its Chromium child consumes them.
+    let mut class = [0u16; 64];
+    let len = GetClassNameW(child, class.as_mut_ptr(), class.len() as i32) as usize;
+    class[..len].iter().copied().eq("WPEDesktopCEFWindow".encode_utf16())
+}
+
 /// Checks for visible children inside WorkerW and updates live-alpha mode + non-fullscreen widget cutouts.
 pub unsafe fn check_live(h: HWND, list: HWND) {
     let ww = WORKERW.get() as HWND;
-    let (mut live, mut cutouts) = (false, vec![]);
+    let (mut live, mut cutouts, mut screens) = (false, vec![], vec![]);
     if !ww.is_null() && IsWindow(ww) != 0 {
         let (vx, vy, ..) = virt();
         let mons = super::wall::monitors(vx, vy);
@@ -339,11 +383,13 @@ pub unsafe fn check_live(h: HWND, list: HWND) {
                     ScreenToClient(h, &mut tl); ScreenToClient(h, &mut br);
                     let cr = RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y };
                     if !mons.iter().any(|&m| desk_alpha::covers_monitor(cr, m)) { cutouts.push(cr); }
+                    else if web_wallpaper(child) { screens.push(cr); }
                 }
             }
             child = GetWindow(child, GW_HWNDNEXT);
         }
     }
+    wallpaper_input(h, list, &screens, &cutouts);
     desk_alpha::set_live(h, list, live, cutouts);
 }
 
@@ -434,6 +480,23 @@ pub unsafe extern "system" fn workerw_proc(h: HWND, m: u32, wp: WPARAM, lp: LPAR
 mod tests {
     use super::Grid;
     use std::collections::HashSet;
+
+    #[test]
+    fn wallpaper_input_leaves_widgets_and_other_displays_alone() {
+        use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::{DeleteObject, PtInRegion}};
+        let screens = [RECT { left: 0, top: 0, right: 2560, bottom: 1440 }, RECT { left: 4480, top: 0, right: 6400, bottom: 1080 }];
+        let widget = RECT { left: 50, top: 40, right: 400, bottom: 300 };
+        unsafe {
+            let r = super::wallpaper_region(&screens, &[widget]);
+            assert!(!r.is_null());
+            assert_ne!(PtInRegion(r, 2000, 800), 0);
+            assert_ne!(PtInRegion(r, 5000, 800), 0);
+            assert_eq!(PtInRegion(r, 3000, 800), 0);
+            assert_eq!(PtInRegion(r, 100, 100), 0);
+            assert_eq!(PtInRegion(r, 5000, 1200), 0);
+            DeleteObject(r);
+        }
+    }
 
     #[test]
     fn grid_cells() {
