@@ -78,6 +78,11 @@ fn flip(o: Opt) {
 }
 
 
+/// True when the "Prevent changes to Taskbar and Start Menu Settings" GPO is on: the bar's settings are read-only.
+fn bar_settings_locked() -> bool {
+    i18n::policy::read_shell_policy().no_set_taskbar
+}
+
 /// A setting answers the search when the typed text is part of its label or its hint (case does not matter).
 fn row_matches(label: &str, hint: &str, q: &str) -> bool {
     let q = q.trim().to_lowercase();
@@ -610,7 +615,7 @@ unsafe fn shot_rows() -> Vec<Row> {
 /// The rows of section `s`, with what each one does.
 unsafe fn rows(s: usize) -> Vec<Row> {
     use i18n::style::{self as st, ALL, PALS, Side, Theme};
-    match s {
+    let mut v = match s {
         0 => {
             let mut v = vec![head(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마"))];
             if st::custom_colors().is_some() && !st::following_windows() {
@@ -1113,7 +1118,11 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 })
             },
         ],
+    };
+    if bar_settings_locked() && s != 7 {
+        v.insert(0, Row::new(t!("Настройки панели заблокированы политикой (NoSetTaskbar)", "Bar settings are locked by policy (NoSetTaskbar)", ja: "ポリシー (NoSetTaskbar) によりバー設定はロックされています", pt: "Configurações da barra bloqueadas pela política (NoSetTaskbar)", zh: "任务栏设置已被策略 (NoSetTaskbar) 锁定"), Kind::Note, |_| {}));
     }
+    v
 }
 
 /// One colour of the look, from the Windows colour dialog.
@@ -1338,6 +1347,9 @@ unsafe fn goto(h: HWND, s: usize) {
 
 /// Runs row `i` (chip `opt` of a row of choices; a click beside the chips only puts the focus there) and shows the result.
 unsafe fn activate(h: HWND, i: usize, opt: Option<usize>) {
+    if bar_settings_locked() && SEC.get() != 7 {
+        return; // the policy forbids changing bar settings
+    }
     let Some(r) = current_rows().into_iter().nth(i).filter(Row::live) else { return };
     let armed = ARMED.replace(false);
     if r.confirm && !armed {
