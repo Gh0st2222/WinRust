@@ -1,4 +1,5 @@
 // rs [-d X] <term>...   search file names on an NTFS volume (reads the MFT; needs an admin shell).
+// rs [-d X] page:2 <term>...   next 100 filename matches per drive (also accepted by the service).
 // rs [-d X] --serve     keep the index in memory, follow the USN journal, answer queries over a named pipe.
 // `rs text:<phrase> [*.ext] [C:\folder]` searches inside files (needs the server).
 // With a server running, `rs <term>` answers in milliseconds; without one it scans the volume itself.
@@ -486,6 +487,12 @@ fn term_matches(name: &str, t: &str) -> bool {
 /// Ranked paths (exact name, then name starts with first term, then the rest; shorter names first) and total hit count.
 /// Paths under `rules` (the user's search-exclude.txt) are not hits at all, so they cannot fill the 100 rows.
 fn query(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> (Vec<String>, usize) {
+    query_page(idx, drive, terms, rules, 0)
+}
+
+/// Rank one fixed-size candidate block at a time. The record number breaks ties, so a stable index
+/// gives disjoint pages even when the parallel scan returns the same candidates in a different order.
+fn query_page(idx: &Index, drive: char, terms: &[String], rules: &[Exclude], offset: usize) -> (Vec<String>, usize) {
     // Launchable entries are candidates first so a name-length cut cannot drop them behind data files or folders.
     let mut hits: Vec<(u8, u8, usize, u32)> = idx.par_filter_map(|rec, n| {
         if !terms.iter().all(|t| term_matches(n, t)) || (!rules.is_empty() && excluded(idx, drive, rec, rules)) {
@@ -497,15 +504,16 @@ fn query(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> (Vec<
         Some((!is_launchable_ext(&n) as u8, rank, stem.len(), rec))
     });
     let total = hits.len();
-    // shortcut: ties beyond the best CAND candidates are cut in arbitrary order; raise CAND if that ever shows.
-    const CAND: usize = 1000;
-    if hits.len() > CAND {
-        hits.select_nth_unstable(CAND - 1);
-        hits.truncate(CAND);
-    }
+    if offset >= total { return (Vec::new(), total); }
+    // Preserve the original first 1,000 candidates and their ordering. Deep pages need only
+    // one more partition, never the full paths of all earlier matches.
+    const CAND: usize = 10 * SHOW;
+    let start = offset / CAND * CAND;
+    if start != 0 { hits.select_nth_unstable(start); }
+    let block = &mut hits[start..];
+    if block.len() > CAND { block.select_nth_unstable(CAND - 1); }
     // Ties: OS component stores (WinSxS, WindowsApps) last, then shorter paths first.
-    let mut paths: Vec<(u8, u8, u8, usize, String)> = hits
-        .into_iter()
+    let mut paths: Vec<(u8, u8, u8, usize, String)> = block.iter().take(CAND).copied()
         .map(|(_, rank, _, f)| {
             let p = full_path(idx, drive, f);
             let l = p.to_lowercase();
@@ -515,19 +523,30 @@ fn query(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> (Vec<
         })
         .collect();
     paths.sort_unstable();
-    (paths.into_iter().take(SHOW).map(|t| t.4).collect(), total)
+    (paths.into_iter().skip(offset - start).take(SHOW).map(|t| t.4).collect(), total)
 }
 
 const JUNK: [&str; 2] = ["\\winsxs\\", "\\windowsapps\\"];
 
 fn render(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> String {
-    let (paths, total) = query(idx, drive, terms, rules);
+    // A colon cannot occur in a Windows file name. Keep the existing line protocol and exclusions.
+    let (offset, terms) = match terms.first().and_then(|t| t.strip_prefix("page:")) {
+        Some(n) => {
+            let Some(offset) = n.parse::<usize>().ok().and_then(|p| p.checked_sub(1)).and_then(|p| p.checked_mul(SHOW))
+                else { return String::new() };
+            (offset, &terms[1..])
+        }
+        None => (0, terms),
+    };
+    if terms.is_empty() { return String::new(); }
+    let (paths, total) = query_page(idx, drive, terms, rules, offset);
     let mut out = paths.join("\n");
     if !out.is_empty() {
         out.push('\n');
     }
-    if total > SHOW {
-        out += &format!("... {} more\n", total - SHOW);
+    let remaining = total.saturating_sub(offset + paths.len());
+    if remaining > 0 {
+        out += &format!("... {remaining} more (page:{})\n", offset / SHOW + 2);
     }
     out
 }
@@ -1090,6 +1109,45 @@ mod tests {
         let b = next_backoff(b, Duration::from_secs(5));
         assert_eq!(b, 120);
         assert_eq!(next_backoff(b, Duration::from_secs(60)), 15);
+    }
+
+    #[test]
+    fn filename_pages_reach_every_match_across_candidate_blocks() {
+        let mut idx = sample();
+        for i in 0..3939 {
+            idx.insert(100 + i, 6, &format!("photo-{i:04}.jpg"));
+        }
+        let search = |q: &str| render(&idx, 'C', &split_terms(q), &[]);
+        let first = search("photo *.jpg");
+        assert_eq!(first, search("page:1 photo *.jpg"));
+        assert!(first.ends_with("... 3839 more (page:2)\n"));
+        let mut all = std::collections::HashSet::new();
+        for page in 1..=40 {
+            let reply = search(&format!("page:{page} photo *.jpg"));
+            let paths: Vec<_> = reply.lines().filter(|l| !l.starts_with("... ")).collect();
+            assert_eq!(paths.len(), if page == 40 { 39 } else { SHOW });
+            for path in paths { assert!(all.insert(path.to_string()), "{path} listed twice"); }
+        }
+        assert_eq!(all.len(), 3939);
+        assert!(search("page:41 photo").is_empty());
+        assert_eq!(search("page:11 photo"), search("page:11 photo"));
+    }
+
+    #[test]
+    fn pages_validate_offsets_and_exclude_before_counting() {
+        let mut idx = sample();
+        idx.insert(40, 0, "Tmp");
+        for i in 0..202 {
+            idx.insert(100 + i, if i % 2 == 0 { 40 } else { 6 }, &format!("photo-{i}.jpg"));
+        }
+        let search = |q: &str| render(&idx, 'C', &split_terms(q), &parse_excludes(r"C:\Tmp"));
+        for bad in ["page:0 photo", "page:-1 photo", "page:no photo", "page:2", "page:18446744073709551615 photo"] {
+            assert!(search(bad).is_empty());
+        }
+        let second = search("PAGE:2 photo");
+        assert_eq!(second.lines().count(), 1);
+        assert!(second.starts_with(r"C:\Users\Docs\photo-"));
+        assert!(search("page:3 photo").is_empty());
     }
 
     #[test]
