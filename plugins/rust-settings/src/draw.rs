@@ -433,14 +433,13 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         text(mem, body, value, RECT { left: inner.left + lw + p(16), ..inner }, t.dim, DT_RIGHT);
                     }
                     Row::State(label, value, tone) => {
-                        let ink = match tone {
-                            Tone::Good => winrust_common::style::GOOD,
-                            Tone::Todo => t.accent,
-                            Tone::Off => t.dim,
+                        let (ink, check) = match tone {
+                            Tone::Good => (winrust_common::style::GOOD, true),
+                            Tone::Todo => (t.accent, false),
+                            Tone::Off => (t.dim, false),
                         };
                         let lw = text_width(mem, body, label).min((inner.right - inner.left) / 2);
                         text(mem, body, label, RECT { right: inner.left + lw, ..inner }, t.fg, DT_LEFT);
-                        let check = matches!(tone, Tone::Good);
                         text(mem, body, value, RECT { left: inner.left + lw + p(16), right: inner.right - if check { p(22) } else { 0 }, ..inner }, ink, DT_RIGHT);
                         if check {
                             text(mem, icon_s, "\u{E73E}", inner, ink, DT_RIGHT);
@@ -526,13 +525,17 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         let lw = text_width(mem, body, label).min((inner.right - inner.left) * 3 / 5);
                         text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
                         let value = if armed { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击", es: "Haz clic de nuevo", de: "Erneut klicken", fr: "Cliquez à nouveau", tr: "Tekrar tıkla", tw: "再按一下").to_string() } else { value.clone() };
-                        let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::DefaultApps(_, true)) { winrust_common::style::GOOD } else if matches!(cmd, Cmd::DefaultApps(_, false)) { t.accent } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線") { t.accent } else { t.dim };
+                        let default = match cmd {
+                            Cmd::DefaultApps(_, done) => Some(*done),
+                            _ => None,
+                        };
+                        let ink = if armed { winrust_common::style::BAD } else if default == Some(true) { winrust_common::style::GOOD } else if default == Some(false) || matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線") { t.accent } else { t.dim };
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
                         // a finished default shows a check; a row that still needs setup keeps the arrow
-                        let (glyph, icon_ink) = match cmd {
-                            Cmd::DefaultApps(_, true) => ("\u{E73E}", ink),
-                            Cmd::DefaultApps(_, false) => ("\u{E76C}", ink),
-                            _ => ("\u{E76C}", t.dim),
+                        let (glyph, icon_ink) = match default {
+                            Some(true) => ("\u{E73E}", ink),
+                            Some(false) => ("\u{E76C}", ink),
+                            None => ("\u{E76C}", t.dim),
                         };
                         text(mem, icon_s, glyph, inner, icon_ink, DT_RIGHT);
                         }

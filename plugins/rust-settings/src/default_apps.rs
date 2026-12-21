@@ -5,17 +5,9 @@
 use super::*;
 use winrust_common::assoc::{PV_APP, PV_EXTS, PV_PROG, WT_REPLACES, WT_TYPES};
 
-fn program_files() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()))
-}
-
-/// wintools.exe provides WinRust Notepad, WinRust Player and the redirects of Windows' own programs.
-fn wintools_installed() -> bool {
-    program_files().join(r"wintools\wintools.exe").is_file()
-}
-
-fn photoview_installed() -> bool {
-    program_files().join(r"photoview\photoview.exe").is_file()
+/// True when `rel` is a file under Program Files, where the installer puts our tools.
+fn installed(rel: &str) -> bool {
+    std::path::PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())).join(rel).is_file()
 }
 
 /// The ProgId the user picked for a type: UserChoiceLatest on newer Windows 11, else UserChoice.
@@ -24,7 +16,7 @@ fn choice(ext: &str) -> Option<String> {
     sys::string(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest"), "ProgId").or_else(|| sys::string(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice"), "ProgId"))
 }
 
-/// The Debugger value of a program, redirected or not, through Image File Execution Options.
+/// The Debugger value of a program redirected through Image File Execution Options.
 fn debugger(exe: &str) -> Option<String> {
     sys::string(HKEY_LOCAL_MACHINE, &format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}"), "Debugger")
 }
@@ -39,18 +31,29 @@ fn redirected(dbg: Option<&str>) -> bool {
     dbg.is_some_and(|d| d.to_ascii_lowercase().contains("wintools.exe"))
 }
 
+fn not_installed() -> String {
+    t!("Не установлено", "Not installed", ja: "未インストール", pt: "Não instalado", zh: "未安装", es: "No instalado", de: "Nicht installiert", fr: "Non installé", tr: "Yüklenmedi", tw: "尚未安裝", ko: "설치되지 않음").into()
+}
+
+fn default_text() -> String {
+    t!("По умолчанию", "Default", ja: "既定", pt: "Padrão", zh: "默认", es: "Predeterminada", de: "Standard", fr: "Par défaut", tr: "Varsayılan", tw: "預設", ko: "기본값").into()
+}
+
+fn other_app() -> String {
+    t!("Другая программа", "Other app", ja: "別のアプリ", pt: "Outro aplicativo", zh: "其他应用", es: "Otra aplicación", de: "Andere App", fr: "Autre application", tr: "Başka uygulama", tw: "其他應用程式", ko: "다른 앱").into()
+}
+
 /// "Default", "Default for 4 of 6", "Other app" or "Not installed".
 fn status_text(installed: bool, ours: usize, total: usize) -> String {
     if !installed {
-        return t!("Не установлено", "Not installed", ja: "未インストール", pt: "Não instalado", zh: "未安装", es: "No instalado", de: "Nicht installiert", fr: "Non installé", tr: "Yüklenmedi", tw: "尚未安裝", ko: "설치되지 않음").into();
+        not_installed()
+    } else if ours == total {
+        default_text()
+    } else if ours == 0 {
+        other_app()
+    } else {
+        tf!("По умолчанию: {} из {}", "Default for {} of {}", ja: "既定: {} / {}", pt: "Padrão para {} de {}", zh: "已默认 {} / {} 项", es: "Predeterminada para {} de {}", de: "Standard für {} von {}", fr: "Par défaut pour {} sur {}", tr: "{} / {} için varsayılan", tw: "預設：{} / {} 項", ko: "{} / {}개 기본값", ours, total)
     }
-    if ours == total {
-        return t!("По умолчанию", "Default", ja: "既定", pt: "Padrão", zh: "默认", es: "Predeterminada", de: "Standard", fr: "Par défaut", tr: "Varsayılan", tw: "預設", ko: "기본값").into();
-    }
-    if ours == 0 {
-        return t!("Другая программа", "Other app", ja: "別のアプリ", pt: "Outro aplicativo", zh: "其他应用", es: "Otra aplicación", de: "Andere App", fr: "Autre application", tr: "Başka uygulama", tw: "其他應用程式", ko: "다른 앱").into();
-    }
-    tf!("По умолчанию: {} из {}", "Default for {} of {}", ja: "既定: {} / {}", pt: "Padrão para {} de {}", zh: "已默认 {} / {} 项", es: "Predeterminada para {} de {}", de: "Standard für {} von {}", fr: "Par défaut pour {} sur {}", tr: "{} / {} için varsayılan", tw: "預設：{} / {} 項", ko: "{} / {}개 기본값", ours, total)
 }
 
 /// The display name of a handler; its registered name stays the same in every language.
@@ -73,37 +76,35 @@ pub(super) unsafe fn open(hwnd: HWND, app: &str) {
 
 /// Every handler goes to the group it needs: needing setup first, then not installed, then already done.
 pub(super) fn rows() -> Vec<Row> {
-    let wt = wintools_installed();
+    let wt = installed(r"wintools\wintools.exe"); // WinRust Notepad, WinRust Player and the redirects
+    let pv = installed(r"photoview\photoview.exe");
     let (mut todo, mut missing, mut good): (Vec<Row>, Vec<Row>, Vec<Row>) = (vec![], vec![], vec![]);
-    let mut add = |label: String, status: String, done: bool, installed: bool, app: Option<&'static str>| {
-        if !installed {
+    let item = |label: String, status: String, app: Option<&'static str>, done: bool| match app {
+        Some(a) => Row::Item(label, status, Cmd::DefaultApps(a.to_string(), done)),
+        None => Row::State(label, status, if done { Tone::Good } else { Tone::Todo }),
+    };
+    let mut add = |label: String, status: String, is_installed: bool, done: bool, app: Option<&'static str>| {
+        if !is_installed {
             missing.push(Row::State(label, status, Tone::Off));
         } else if done {
-            good.push(match app {
-                Some(a) => Row::Item(label, status, Cmd::DefaultApps(a.to_string(), true)),
-                None => Row::State(label, status, Tone::Good),
-            });
+            good.push(item(label, status, app, true));
         } else {
-            todo.push(match app {
-                Some(a) => Row::Item(label, status, Cmd::DefaultApps(a.to_string(), false)),
-                None => Row::State(label, status, Tone::Todo),
-            });
+            todo.push(item(label, status, app, false));
         }
     };
-    for (prog, app, _tool, _what, exts) in WT_TYPES {
+    let handlers = WT_TYPES.iter().map(|&(prog, app, _, _, exts)| (prog, app, wt, exts)).chain([(PV_PROG, PV_APP, pv, &PV_EXTS[..])]);
+    for (prog, app, is_installed, exts) in handlers {
         let ours = exts.iter().filter(|e| is_ours(prog, choice(e).as_deref())).count();
-        add(app_label(app), status_text(wt, ours, exts.len()), ours == exts.len(), wt, Some(app));
+        add(app_label(app), status_text(is_installed, ours, exts.len()), is_installed, ours == exts.len(), Some(app));
     }
-    let pv = photoview_installed();
-    let ours = PV_EXTS.iter().filter(|e| is_ours(PV_PROG, choice(e).as_deref())).count();
-    add(app_label(PV_APP), status_text(pv, ours, PV_EXTS.len()), ours == PV_EXTS.len(), pv, Some(PV_APP));
     for exe in WT_REPLACES {
         let done = redirected(debugger(exe).as_deref());
-        add(exe.to_string(), status_text(wt, done as usize, 1), done, wt, None);
+        let status = if !wt { not_installed() } else if done { default_text() } else { other_app() };
+        add(exe.to_string(), status, wt, done, None);
     }
     let mut rows = vec![
-        Row::Header(t!("Нажмите на строку, чтобы открыть её в параметрах Windows.", "Click a row to open it in Windows Settings.", ja: "行をクリックすると Windows の設定で開きます。", pt: "Clique em uma linha para abri-la nas Configurações do Windows.", zh: "点击一行可在 Windows 设置中打开。", es: "Haz clic en una fila para abrirla en Configuración de Windows.", de: "Klicke auf eine Zeile, um sie in den Windows-Einstellungen zu öffnen.", fr: "Cliquez sur une ligne pour l’ouvrir dans les paramètres Windows.", tr: "Bir satıra tıklayarak Windows Ayarları'nda aç.", tw: "按一下某列即可在 Windows 設定中開啟。", ko: "행을 클릭하면 Windows 설정에서 열립니다.").into()),
-        Row::Header(t!("В списке приложений выбирайте wintools.exe для каждого типа файлов.", "In the app list, pick wintools.exe for every file type.", ja: "アプリの一覧では、すべてのファイルの種類で wintools.exe を選んでください。", pt: "Na lista de aplicativos, escolha wintools.exe para cada tipo de arquivo.", zh: "在应用列表中，请为每种文件类型选择 wintools.exe。", es: "En la lista de aplicaciones, elige wintools.exe para cada tipo de archivo.", de: "Wähle in der App-Liste für jeden Dateityp wintools.exe.", fr: "Dans la liste des applications, choisissez wintools.exe pour chaque type de fichier.", tr: "Uygulama listesinde her dosya türü için wintools.exe seç.", tw: "在應用程式清單中，請為每種檔案類型選擇 wintools.exe。", ko: "앱 목록에서 모든 파일 형식에 wintools.exe를 선택하세요.").into()),
+        Row::Header(t!("Нажмите на строку приложения WinRust, чтобы открыть её в параметрах Windows.", "Click a WinRust app row to open it in Windows Settings.", ja: "WinRust アプリの行をクリックすると Windows の設定で開きます。", pt: "Clique em uma linha de aplicativo WinRust para abri-la nas Configurações do Windows.", zh: "点击 WinRust 应用行可在 Windows 设置中打开。", es: "Haz clic en una fila de aplicación WinRust para abrirla en Configuración de Windows.", de: "Klicke auf eine Zeile einer WinRust-App, um sie in den Windows-Einstellungen zu öffnen.", fr: "Cliquez sur une application WinRust pour l’ouvrir dans les paramètres Windows.", tr: "Bir WinRust uygulama satırına tıklayarak Windows Ayarları'nda aç.", tw: "按一下 WinRust 應用程式列即可在 Windows 設定中開啟。", ko: "WinRust 앱 행을 클릭하면 Windows 설정에서 열립니다.").into()),
+        Row::Header(t!("В списке приложений выбирайте wintools.exe для каждого типа файлов.", "In the app list, choose wintools.exe for every file type.", ja: "アプリの一覧では、すべてのファイルの種類で wintools.exe を選んでください。", pt: "Na lista de aplicativos, escolha wintools.exe para cada tipo de arquivo.", zh: "在应用列表中，请为每种文件类型选择 wintools.exe。", es: "En la lista de aplicaciones, elige wintools.exe para cada tipo de archivo.", de: "Wähle in der App-Liste für jeden Dateityp wintools.exe.", fr: "Dans la liste des applications, choisissez wintools.exe pour chaque type de fichier.", tr: "Uygulama listesinde her dosya türü için wintools.exe seç.", tw: "在應用程式清單中，請為每種檔案類型選擇 wintools.exe。", ko: "앱 목록에서 모든 파일 형식에 wintools.exe를 선택하세요.").into()),
     ];
     if !todo.is_empty() {
         rows.push(Row::Header(tf!("Требуется настроить: {}", "Needs setup: {}", ja: "要設定: {}", pt: "Precisa de configuração: {}", zh: "需要设置：{}", es: "Falta configurar: {}", de: "Einrichtung nötig: {}", fr: "À configurer\u{00a0}: {}", tr: "Ayarlanması gereken: {}", tw: "需要設定：{}", ko: "설정 필요: {}", todo.len())));
@@ -144,11 +145,9 @@ mod tests {
     fn status_names_whether_our_app_is_the_default() {
         let partial = status_text(true, 4, 6);
         assert!(partial.contains('4') && partial.contains('6'));
-        assert_eq!(status_text(true, 6, 6), status_text(true, 1, 1)); // all types are ours
-        assert_eq!(status_text(true, 0, 6), status_text(true, 0, 1)); // another app holds every type
-        assert_eq!(status_text(false, 0, 6), status_text(false, 3, 6)); // not installed hides the count
-        assert_ne!(status_text(true, 6, 6), status_text(true, 0, 6));
-        assert_ne!(status_text(true, 6, 6), status_text(false, 6, 6));
-        assert_ne!(partial, status_text(true, 6, 6));
+        assert_eq!(status_text(true, 6, 6), default_text());
+        assert_eq!(status_text(true, 0, 6), other_app());
+        assert_eq!(status_text(false, 6, 6), not_installed()); // a missing tool is never "Default"
+        assert_ne!(partial, default_text());
     }
 }
