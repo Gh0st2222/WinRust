@@ -289,6 +289,8 @@ fn file_dialog(owner: HWND, save: bool, initial: &str, filter: &str) -> Option<s
     for (d, s) in buf.iter_mut().zip(initial.encode_utf16().take(32000)) {
         *d = s;
     }
+    // the first filter's extension, added when the typed name has none (else "notes" saves with no .txt)
+    let def_ext = filter.split('|').next().and_then(|p| p.strip_prefix("*.")).filter(|e| !e.is_empty() && *e != "*").map(w);
     let filter = w(&filter.replace('|', "\0"));
     let mut o: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
@@ -296,6 +298,7 @@ fn file_dialog(owner: HWND, save: bool, initial: &str, filter: &str) -> Option<s
     o.lpstrFilter = filter.as_ptr();
     o.lpstrFile = buf.as_mut_ptr();
     o.nMaxFile = buf.len() as u32;
+    o.lpstrDefExt = def_ext.as_ref().map_or(std::ptr::null(), |e| e.as_ptr());
     o.Flags = OFN_NOCHANGEDIR | OFN_HIDEREADONLY | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST };
     let ok = unsafe { if save { GetSaveFileNameW(&mut o) } else { GetOpenFileNameW(&mut o) } } != 0;
     ok.then(|| from_w(&buf).into())

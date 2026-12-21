@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     Globalization::{CP_ACP, MultiByteToWideChar, WideCharToMultiByte},
     Graphics::Gdi::*,
     Storage::Xps::*,
-    System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+    System::LibraryLoader::LoadLibraryW,
     UI::{Controls::Dialogs::*, Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP}},
 };
 use winrust_common::{style::pal, t, tf};
@@ -368,94 +368,94 @@ enum Choice {
     Cancel,
 }
 
-// TASKDIALOG_BUTTON and TASKDIALOGCONFIG (commctrl.h, byte-packed).
-#[repr(C, packed)]
-struct TdButton {
-    id: i32,
-    text: *const u16,
+thread_local! {
+    static ASK: Cell<i32> = const { Cell::new(0) }; // 0 open, else the picked button id
+    static ASK_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-#[repr(C, packed)]
-struct TdConfig {
-    size: u32,
-    parent: HWND,
-    instance: *mut core::ffi::c_void,
-    flags: i32,
-    common_buttons: i32,
-    title: *const u16,
-    main_icon: *const u16,
-    heading: *const u16,
-    content: *const u16,
-    button_count: u32,
-    buttons: *const TdButton,
-    default_button: i32,
-    radio_count: u32,
-    radios: *const TdButton,
-    default_radio: i32,
-    verification: *const u16,
-    expanded: *const u16,
-    expanded_control: *const u16,
-    collapsed_control: *const u16,
-    footer_icon: *const u16,
-    footer: *const u16,
-    callback: isize,
-    callback_data: isize,
-    width: u32,
-}
+/// The file changed outside Notepad: a themed window with the four choices. Esc = cancel, Enter = reload.
+const ASK_COMPARE: i32 = 100;
+const ASK_SAVE_AS: i32 = 101;
 
-const _: () = assert!(size_of::<TdConfig>() == if cfg!(target_pointer_width = "64") { 160 } else { 96 });
+unsafe extern "system" fn ask_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND if lp != 0 && ((wp >> 16) as u32) == BN_CLICKED => {
+            let id = (wp & 0xffff) as i32;
+            if id == IDOK || id == IDCANCEL || id == ASK_COMPARE || id == ASK_SAVE_AS {
+                ASK.set(id);
+            }
+            0
+        }
+        WM_CLOSE => {
+            ASK.set(IDCANCEL);
+            0
+        }
+        WM_PAINT => {
+            let p = pal();
+            let content = ASK_TEXT.with_borrow(Clone::clone);
+            draw::paint(h, |dc, r| {
+                draw::fill(dc, &r, p.bg);
+                let heading_font = draw::Font::new(theme::ui_face(), 12, 600);
+                let body_font = draw::Font::new(theme::ui_face(), 9, 400);
+                let heading = t!("Файл изменён вне Блокнота", "The file changed outside Notepad", tw: "檔案已在記事本外變更");
+                draw::text(dc, heading, RECT { left: px(20), top: px(18), right: r.right - px(20), bottom: px(44) }, p.text, &heading_font, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+                draw::text(dc, &content, RECT { left: px(20), top: px(52), right: r.right - px(20), bottom: r.bottom - px(64) }, p.dim, &body_font, DT_LEFT | DT_WORDBREAK);
+            });
+            0
+        }
+        _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}
 
 /// The file changed on disk: ask what to do with the open tab.
 fn external_choice(owner: HWND, name: &str) -> Choice {
-    type TaskDialogIndirect = unsafe extern "system" fn(*const TdConfig, *mut i32, *mut i32, *mut i32) -> i32;
-    const RELOAD: i32 = 100;
-    const COMPARE: i32 = 101;
-    const SAVE_AS: i32 = 102;
-    let heading = w(t!("Файл изменён вне Блокнота", "The file changed outside Notepad", tw: "檔案已在記事本外變更"));
-    let content = w(&tf!(
+    let title = t!("Блокнот", "Notepad", tw: "記事本");
+    let content = tf!(
         "«{name}» изменён на диске. Загрузить его, сравнить или сохранить в другой файл?",
         "'{name}' changed on disk. Reload it, compare, or save to another file?",
         tw: "「{name}」已在磁碟上變更。要重新載入、比較，或另存到其他檔案嗎？"
-    ));
-    let labels = [
-        (RELOAD, t!("Загрузить с диска", "Reload from disk", tw: "從磁碟重新載入")),
-        (COMPARE, t!("Сравнить", "Compare", tw: "比較")),
-        (SAVE_AS, t!("Сохранить как…", "Save as…", tw: "另存新檔…")),
-    ];
-    let texts: Vec<Vec<u16>> = labels.iter().map(|(_, l)| w(l)).collect();
-    let buttons: Vec<TdButton> = texts.iter().zip(RELOAD..).map(|(s, id)| TdButton { id, text: s.as_ptr() }).collect();
-    let mut c: TdConfig = unsafe { std::mem::zeroed() };
-    c.size = size_of::<TdConfig>() as u32;
-    c.parent = owner;
-    c.flags = 0x0008; // TDF_ALLOW_DIALOG_CANCELLATION
-    c.common_buttons = 0x0008; // TDCBF_CANCEL_BUTTON
-    c.heading = heading.as_ptr();
-    c.content = content.as_ptr();
-    c.button_count = buttons.len() as u32;
-    c.buttons = buttons.as_ptr();
-    c.default_button = RELOAD;
-    // looked up at run time: a test exe has no comctl32 v6 manifest
-    let lib = unsafe { LoadLibraryW(w("comctl32.dll").as_ptr()) };
-    let f = (!lib.is_null()).then(|| unsafe { GetProcAddress(lib, c"TaskDialogIndirect".as_ptr().cast()) }).flatten();
-    let mut picked = 0i32;
-    let hr = match f {
-        Some(f) => {
-            let dialog: TaskDialogIndirect = unsafe { std::mem::transmute(f) };
-            unsafe { dialog(&c, &mut picked, std::ptr::null_mut(), std::ptr::null_mut()) }
+    );
+    ASK_TEXT.with_borrow_mut(|c| *c = content);
+    let h = window("wintools-ask", title, 540, 210, ask_proc, WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_DLGMODALFRAME);
+    let reload = ctl(h, "BUTTON", t!("Загрузить с диска", "Reload from disk", tw: "從磁碟重新載入"), WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, IDOK as usize);
+    let compare = ctl(h, "BUTTON", t!("Сравнить", "Compare", tw: "比較"), WS_TABSTOP, 0, ASK_COMPARE as usize);
+    let save_as = ctl(h, "BUTTON", t!("Сохранить как…", "Save as…", tw: "另存新檔…"), WS_TABSTOP, 0, ASK_SAVE_AS as usize);
+    let cancel = ctl(h, "BUTTON", t!("Отмена", "Cancel", tw: "取消"), WS_TABSTOP, 0, IDCANCEL as usize);
+    set_kind(reload, KIND_ACCENT);
+    let (cx, cy) = client(h);
+    let (y, bh) = (cy - px(42), px(30));
+    let mut right = cx - px(16);
+    for (b, w) in [(cancel, 92), (save_as, 108), (compare, 96), (reload, 148)] {
+        place(b, right - px(w), y, px(w), bh);
+        right -= px(w + 8);
+    }
+    theme::attach(h);
+    ASK.set(0);
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(owner, &mut r);
+        SetWindowPos(h, std::ptr::null_mut(), r.left + px(100), r.top + px(120), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        EnableWindow(owner, 0);
+        crate::anim::open(h);
+        ShowWindow(h, SW_SHOW);
+        SetFocus(reload);
+        let mut m: MSG = std::mem::zeroed();
+        while ASK.get() == 0 && GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
+            if IsDialogMessageW(h, &m) == 0 {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
         }
-        None => -1,
-    };
-    match (hr >= 0, picked) {
-        (true, RELOAD) => Choice::Reload,
-        (true, COMPARE) => Choice::Compare,
-        (true, SAVE_AS) => Choice::SaveAs,
-        (true, _) => Choice::Cancel,
-        // no task dialog: two choices and cancel, with the file named in the text
-        (false, _) => match msg_box(owner, &from_w(&content), MB_YESNOCANCEL | MB_ICONWARNING) {
-            IDYES => Choice::Reload,
-            IDNO => Choice::SaveAs,
+        let picked = ASK.get();
+        EnableWindow(owner, 1);
+        DestroyWindow(h);
+        SetForegroundWindow(owner);
+        match picked {
+            id if id == IDOK => Choice::Reload,
+            ASK_COMPARE => Choice::Compare,
+            ASK_SAVE_AS => Choice::SaveAs,
             _ => Choice::Cancel,
-        },
+        }
     }
 }
 
