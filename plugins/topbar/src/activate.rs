@@ -185,6 +185,40 @@ fn direct_app(path: &str) -> bool {
     file.ends_with(".exe") && !matches!(file, "applicationframehost.exe" | "explorer.exe") && !path.contains(r"\windowsapps\")
 }
 
+/// Restores a running instance's hidden or minimized window instead of starting a new one. Matching is by the pin's
+/// executable file name, or by AppUserModelID for Store apps. Returns true when a window was restored.
+unsafe fn restore_existing_window(exe: &str, aumid: Option<&str>) -> bool {
+    struct Ctx { exe_name: String, aumid: String, found: HWND }
+    let mut ctx = Ctx {
+        exe_name: exe.rsplit('\\').next().unwrap_or("").to_lowercase(),
+        aumid: aumid.unwrap_or("").to_lowercase(),
+        found: null_mut(),
+    };
+    unsafe extern "system" fn cb(w: HWND, lp: LPARAM) -> i32 {
+        let ctx = &mut *(lp as *mut Ctx);
+        // only hidden or minimized windows: visible ones are already tracked by the bar
+        let hidden = IsWindowVisible(w) == 0 || IsIconic(w) != 0;
+        if !hidden { return 1; }
+        let mut matched = false;
+        if !ctx.aumid.is_empty() {
+            let id = win_aumid(w);
+            if !id.is_empty() && id.to_lowercase() == ctx.aumid { matched = true; }
+        } else if !ctx.exe_name.is_empty() {
+            let we = exe_of(w);
+            let name = we.rsplit('\\').next().unwrap_or("").to_lowercase();
+            if !name.is_empty() && name == ctx.exe_name { matched = true; }
+        }
+        if matched { ctx.found = w; return 0; }
+        1
+    }
+    EnumWindows(Some(cb), &mut ctx as *mut Ctx as LPARAM);
+    if ctx.found.is_null() { return false; }
+    let w = ctx.found;
+    if IsIconic(w) != 0 { ShowWindow(w, SW_RESTORE); } else { ShowWindow(w, SW_SHOW); }
+    force_fg(w);
+    true
+}
+
 /// The same action for an idle pin, one window or a group, on both bars. Single-instance apps may reuse a window.
 pub(super) unsafe fn launch_instance(button: DragButton) {
     thumbs::hide_preview();
@@ -198,8 +232,16 @@ pub(super) unsafe fn launch_instance(button: DragButton) {
             }
             // Read the actual link, not lnk_target's fallback to an icon path.
             let exe = file_manager::link_path(&lnk).filter(|p| direct_app(p)).unwrap_or_default();
-            if exe.is_empty() && msix_app_id(&path).is_some_and(|id| activate_app(&id)) {
+            // A single-instance app may already be running with a hidden (or minimized) window that the bar no
+            // longer tracks: restore it instead of starting a second instance (#1193).
+            if !exe.is_empty() && restore_existing_window(&exe, None) {
                 return;
+            }
+            if exe.is_empty() {
+                if let Some(id) = msix_app_id(&path) {
+                    if restore_existing_window("", Some(&id)) { return; }
+                    if activate_app(&id) { return; }
+                }
             }
             i18n::launch::new_instance(&exe, &lnk_args(&lnk), &path);
         }
