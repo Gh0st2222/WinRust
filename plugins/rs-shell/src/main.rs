@@ -655,9 +655,9 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
         if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
         // After we ended the shell Explorer, a stray one may come back (Settings, an app, or a restart). End it again,
         // unless it is only lent by Settings, with a cooldown so we do not thrash.
-        if replace && killed && !lent() {
+        if replace && killed && !winrust_common::settings::explorer_lent() {
             let explorers = winrust_common::proc::shell_explorers();
-            if !explorers.is_empty() && last_rekill.map_or(true, |t| t.elapsed() >= Duration::from_secs(30)) {
+            if !explorers.is_empty() && last_rekill.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                 log(&format!("stray shell explorer detected: {}", explorers.len()));
                 kill_shell_explorer();
                 last_rekill = Some(Instant::now());
