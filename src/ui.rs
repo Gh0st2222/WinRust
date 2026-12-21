@@ -130,6 +130,7 @@ const ID_CUSTOM: usize = 12;
 const ID_TRY: usize = 13; // "try without installing" on the first page, nothing installed yet
 const ID_UPD_PAGE: usize = 15; // first page: "Update" lists the installed components to update (#539)
 const ID_SHORTCUTS: usize = 16; // opens rust-shortcuts.exe when installed
+const ID_DEFAULT_APPS: usize = 17; // done page: opens Default apps for WinRust Notepad
 const MODE_CARDS: [usize; 2] = [ID_RECOMMENDED, ID_CUSTOM];
 pub(crate) const ID_CHECK: usize = 100; // + plugin index: the whole row toggles it
 pub(crate) const STARTING: usize = usize::MAX - 1; // JOB before apply() picks its first step
@@ -233,6 +234,33 @@ fn try_box() -> Box4 {
 fn card_box(k: usize) -> Box4 {
     let t = 206.0 + k as f32 * 104.0;
     [X0, t, X1, t + 90.0]
+}
+
+/// "WinRust Notepad as default…": plain accent text at the bottom left of the done page, like "Remove WinRust" on the first.
+fn default_apps_box() -> Box4 {
+    [X0 - 4.0, BTN_Y, back_box()[0] - 12.0, BTN_Y + BTN_H]
+}
+
+thread_local! { static SHOW_DEFAULT: Cell<Option<bool>> = const { Cell::new(None) }; } // computed once per job
+
+/// After installing wintools, when the signed-in user's .txt still opens with another program: Windows lets only the user
+/// pick the default, so the done page links to Settings > Default apps > WinRust Notepad, where one click sets it.
+fn show_default_link() -> bool {
+    SHOW_DEFAULT.with(|c| {
+        c.get().unwrap_or_else(|| {
+            let installed = RESULTS.lock().unwrap().iter().any(|(i, install, err)| *install && err.is_none() && PLUGINS[*i].name == "wintools");
+            let v = installed && !text_default_is_ours();
+            c.set(Some(v));
+            v
+        })
+    })
+}
+
+/// The user's handler for .txt is WinRust Notepad (UserChoiceLatest on newer Windows 11, else UserChoice).
+fn text_default_is_ours() -> bool {
+    let base = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.txt";
+    let choice = reg_str(&format!(r"{base}\UserChoiceLatest\ProgId"), "ProgId").or_else(|| reg_str(&format!(r"{base}\UserChoice"), "ProgId"));
+    choice.is_some_and(|p| p.eq_ignore_ascii_case("WinRustText"))
 }
 
 /// The custom page's list, top down: (section, None) is a section's caption, (section, Some(plugin)) a component's row.
@@ -710,6 +738,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 ui.text(word, [X0 + 260.0, y, X1, y + 26.0], 13.0, 600, c, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
             }
             ui.text(&msg, [X0, NOTE_Y, X1, FOOT_Y - 8.0], 12.0, 400, if ok { DIM } else { BAD }, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+            if show_default_link() {
+                ui.text(t!("Сделать Блокнот WinRust программой по умолчанию…", "Make WinRust Notepad the default app…", ja: "WinRust メモ帳を既定のアプリにする…", pt: "Definir o Bloco de Notas WinRust como padrão…", zh: "将 WinRust 记事本设为默认应用…", es: "Hacer de WinRust Bloc de notas la app predeterminada…", de: "WinRust Editor als Standard-App festlegen…", fr: "Faire de WinRust Bloc-notes l’app par défaut…", tr: "WinRust Not Defteri'ni varsayılan uygulama yap…", tw: "將 WinRust 記事本設為預設應用程式…"), default_apps_box(), 13.0, 600, if hot(ID_DEFAULT_APPS) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            }
             button(&ui, back_box(), t!("К параметрам", "Options", ja: "オプション", pt: "Opções", zh: "选项", es: "Opciones", de: "Zu den Optionen", tr: "Seçenekler", tw: "選項"), 1, hot(ID_BACK));
             button(&ui, primary_box(), t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭", es: "Cerrar", de: "Schließen", fr: "Fermer", tr: "Kapat", tw: "關閉"), 0, hot(ID_MAIN));
         }
@@ -836,6 +867,9 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
             (inside(primary_box()) && !off).then_some(ID_MAIN)
         }
         3 => {
+            if show_default_link() && inside(default_apps_box()) {
+                return Some(ID_DEFAULT_APPS);
+            }
             if inside(back_box()) {
                 return Some(ID_BACK);
             }
@@ -852,6 +886,7 @@ pub(crate) fn start(hwnd: HWND, which: usize, job: impl FnOnce() -> Result<Strin
     BUSY.store(true, Relaxed);
     REMOVING_ALL.set(which == PLUGINS.len());
     RESULTS.lock().unwrap().clear();
+    SHOW_DEFAULT.set(None);
     MSG.lock().unwrap().0.clear();
     HOVER.set(None);
     PAGE.set(2);
@@ -1090,6 +1125,11 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
                 (t!("Применить изменения?", "Apply the changes?", ja: "変更を適用しますか?", pt: "Aplicar as alterações?", zh: "应用更改？", es: "¿Aplicar los cambios?", de: "Änderungen anwenden?", fr: "Appliquer les modifications ?", tr: "Değişiklikler uygulansın mı?", tw: "要套用變更嗎？"), t!("Применить", "Apply", ja: "適用", pt: "Aplicar", zh: "应用", es: "Aplicar", de: "Anwenden", fr: "Appliquer", tr: "Uygula", tw: "套用"), false)
             };
             ask(hwnd, Dialog { title: title.into(), text, ok: ok.into(), danger, act: Act::InstallAll });
+        }
+        (3, ID_DEFAULT_APPS) => {
+            // the installer runs elevated: explorer.exe opens Settings as the desktop user; one click there sets the default
+            let uri = winrust_common::settings::default_apps_uri(i18n::tables::extra("WinRust Notepad", "WinRust Notepad"));
+            let _ = Command::new("explorer.exe").arg(uri).spawn();
         }
         (3, ID_BACK) => {
             reset_selection();
