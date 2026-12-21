@@ -94,25 +94,28 @@ pub(super) unsafe fn icon_bitmap(kind: &Kind) -> HBITMAP {
 
 /// Creates the entry in `dir` (with a free name if one is taken) and returns its name, as `new_entry` does.
 pub(super) fn create_kind(dir: &PathBuf, kind: &Kind) -> Option<String> {
-    if zipx::split_zip(dir).is_some() { return None; }
-    let (stem, ext) = if kind.ext.is_empty() {
-        (kind.base.as_str(), String::new())
-    } else {
-        (kind.base.strip_suffix(&kind.ext).unwrap_or(&kind.base), kind.ext.clone())
-    };
-    let path = (1..).map(|n| dir.join(if n == 1 { kind.base.clone() } else { format!("{stem} ({n}){ext}") })).find(|p| !p.exists())?;
-    let ok = match &kind.action {
-        Action::Directory => fs::create_dir(&path).is_ok(),
-        Action::Empty => fs::File::create(&path).is_ok(),
-        Action::Data(bytes) => fs::write(&path, bytes).is_ok(),
-        Action::Template(name) => {
-            let src = template_path(name);
-            fs::copy(&src, &path).is_ok() || fs::File::create(&path).is_ok() // a missing template still leaves an empty file
+    if !can_create(dir) { return None; }
+    match try_create_kind(dir, kind) {
+        Ok(name) => Some(name),
+        Err(e) => {
+            let list = ST.with_borrow(|st| st.list);
+            warn(unsafe { GetParent(list) }, &e);
+            None
         }
-    };
-    if !ok { return None; }
-    record_created(&path, kind.is_folder());
-    path.file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+}
+
+fn try_create_kind(dir: &PathBuf, kind: &Kind) -> Result<String, String> {
+    use std::io::Write;
+    match &kind.action {
+        Action::Directory | Action::Empty => new_entry(dir, &kind.base, kind.is_folder()),
+        Action::Data(bytes) => new_entry_with(dir, &kind.base, false, |f| f.write_all(bytes)),
+        Action::Template(name) => {
+            let path = template_path(name);
+            let mut src = fs::File::open(&path).map_err(|e| creation_error(dir, &kind.base, &e))?;
+            new_entry_with(dir, &kind.base, false, |f| std::io::copy(&mut src, f).map(drop))
+        }
+    }
 }
 
 fn template_path(name: &str) -> PathBuf {
@@ -535,6 +538,27 @@ pub(super) unsafe fn add_type_dialog(h: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_files_keep_contents_and_never_overwrite() {
+        let d = env::temp_dir().join(format!("rx-new-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&d).unwrap();
+        let mut k = Kind { label: "Test".into(), ext: ".bin".into(), base: "Test.bin".into(), action: Action::Data(vec![1, 0, 2]) };
+        let original = d.join("Test.bin");
+        fs::write(&original, b"original").unwrap();
+        let data = try_create_kind(&d, &k).unwrap();
+        assert_eq!(data, "Test (2).bin");
+        assert_eq!(fs::read(d.join(data)).unwrap(), [1, 0, 2]);
+        k.action = Action::Template(original.to_string_lossy().into_owned());
+        let copy = try_create_kind(&d, &k).unwrap();
+        assert_eq!(copy, "Test (3).bin");
+        assert_eq!(fs::read(d.join(copy)).unwrap(), b"original");
+        assert_eq!(fs::read(&original).unwrap(), b"original");
+        k.action = Action::Template(d.join("missing").to_string_lossy().into_owned());
+        assert!(try_create_kind(&d, &k).is_err());
+        assert!(!d.join("Test (4).bin").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
 
     fn sz(vals: &mut Vec<(String, u32, Vec<u8>)>, name: &str, s: &str) {
         let b: Vec<u8> = s.encode_utf16().flat_map(|c| c.to_le_bytes()).chain([0, 0]).collect();
