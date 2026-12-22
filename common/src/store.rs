@@ -336,6 +336,19 @@ pub fn url_encode(s: &str) -> String {
     out
 }
 
+/// Per-user install folder for an approved project (never under Program Files).
+pub fn install_dir(project: &str) -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    base.join("WinRust").join("store").join(project)
+}
+
+/// True if a project is installed per user.
+pub fn is_installed(project: &str) -> bool {
+    install_dir(project).join("winrust.toml").is_file()
+}
+
 /// URL of a GitHub Discussion for likes/comments on a project.
 pub fn discussion_url(repo: &str, number: u32) -> String {
     format!("https://github.com/{repo}/discussions/{number}")
