@@ -20,7 +20,7 @@ const KEEP: &[&str] = &[
     "discord.exe", "obs64.exe", "obs32.exe", "streamlabs obs.exe", "teamspeak.exe", "ts3client_win64.exe", "mumble.exe",
 ];
 
-fn profile_file() -> Option<PathBuf> {
+pub(crate) fn profile_file() -> Option<PathBuf> {
     Some(PathBuf::from(crate::launch::program_data_dir()).join(r"WinRust\profile.txt"))
 }
 

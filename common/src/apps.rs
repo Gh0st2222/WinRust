@@ -212,6 +212,15 @@ pub fn usage_name(row: &str, name: impl FnOnce(&str) -> Option<String>) -> Optio
 pub use shell::*;
 
 #[cfg(feature = "apps")]
+pub(crate) fn start_menu_bases() -> Vec<std::path::PathBuf> {
+    let mut bases = vec![std::path::PathBuf::from(crate::launch::program_data_dir())];
+    if let Some(b) = std::env::var_os("APPDATA") {
+        bases.push(std::path::PathBuf::from(b));
+    }
+    bases
+}
+
+#[cfg(feature = "apps")]
 mod shell {
     use super::App;
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
@@ -311,11 +320,7 @@ mod shell {
             }
         }
         let mut out = vec![];
-        let mut bases = vec![std::path::PathBuf::from(crate::launch::program_data_dir())];
-        if let Some(b) = std::env::var_os("APPDATA") {
-            bases.push(std::path::PathBuf::from(b));
-        }
-        for b in bases {
+        for b in super::start_menu_bases() {
             walk(&b.join(r"Microsoft\Windows\Start Menu\Programs"), 0, &mut out);
         }
         out
