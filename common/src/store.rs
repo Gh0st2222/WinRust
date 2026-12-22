@@ -360,6 +360,19 @@ pub fn remove_project(project: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Fetch and validate a project's manifest from its repository at a pinned commit.
+/// Returns None on network failure or invalid manifest.
+pub fn fetch_manifest(repo: &str, commit: &str) -> Option<Manifest> {
+    if repo.trim().is_empty() || commit.trim().is_empty() {
+        return None;
+    }
+    let url = format!("https://raw.githubusercontent.com/{repo}/{commit}/winrust.toml");
+    let text = crate::mods::fetch(&url)?;
+    let m = Manifest::parse(&text).ok()?;
+    m.validate().ok()?;
+    Some(m)
+}
+
 /// URL of an author's projects page (GitHub profile).
 pub fn author_url(author: &str) -> String {
     format!("https://github.com/{author}")
@@ -526,6 +539,12 @@ permissions = ["network"]
         assert!(b.contains("WinRust: 0.8.8"));
         assert!(b.contains("Windows build: 22000"));
         assert!(b.contains("log line"));
+    }
+
+    #[test]
+    fn fetch_manifest_rejects_empty_inputs() {
+        assert!(fetch_manifest("", "c1").is_none());
+        assert!(fetch_manifest("user/repo", "").is_none());
     }
 
     #[test]
