@@ -111,6 +111,14 @@ pub fn fetch(url: &str) -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// Raw bytes of a file over HTTPS (curl, no redirects, 120 s at most). None on failure.
+pub fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+    use std::os::windows::process::CommandExt;
+    let curl = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
+    let o = std::process::Command::new(curl).args(["-fsSLg", "--max-redirs", "0", "--max-time", "120", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
+    o.status.success().then_some(o.stdout)
+}
+
 pub fn catalog() -> Option<Vec<Entry>> {
     fetch(&format!("{STORE}index.txt")).map(|t| parse_index(&t))
 }

@@ -3857,9 +3857,11 @@ name = "winrust-common"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide 0.9.1",
+ "sha2",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]

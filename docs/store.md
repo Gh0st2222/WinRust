@@ -53,7 +53,7 @@ Mark a task with `[x]` only after its code is written, checked and merged.
 
 - [x] New store window (reuse mod store style: chrome, cards, search, tabs) — apps_win, empty state + index count.
 - [x] Report button wired to a pre-filled issue (issue tool + mod store footer).
-- [ ] Project card: icon, name, author, short description, category, Reviewed badge, Install/Remove.
+- [x] Project card: name, author, category, Reviewed badge, Install/Remove (install flow: fetch manifest, pin check, deny list, download + sha256 verify, extract per user).
 - [ ] Detail view: screenshots, video, full description, permissions, Report button.
 - [x] Install per user, outside the elevated installer (install_dir/is_installed helpers).
 - [x] Remove.

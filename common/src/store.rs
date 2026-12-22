@@ -360,9 +360,8 @@ pub fn remove_project(project: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Fetch and validate a project's manifest from its repository at a pinned commit.
-/// Returns None on network failure or invalid manifest.
-pub fn fetch_manifest(repo: &str, commit: &str) -> Option<Manifest> {
+/// Fetch the raw manifest text from a repository at a pinned commit. None on failure.
+pub fn fetch_manifest_text(repo: &str, commit: &str) -> Option<String> {
     if repo.trim().is_empty() || commit.trim().is_empty() {
         return None;
     }
@@ -370,12 +369,95 @@ pub fn fetch_manifest(repo: &str, commit: &str) -> Option<Manifest> {
     let text = crate::mods::fetch(&url)?;
     let m = Manifest::parse(&text).ok()?;
     m.validate().ok()?;
+    Some(text)
+}
+
+/// Fetch and validate a project's manifest from its repository at a pinned commit.
+/// Returns None on network failure or invalid manifest.
+pub fn fetch_manifest(repo: &str, commit: &str) -> Option<Manifest> {
+    let m = fetch_manifest_text(repo, commit).and_then(|t| Manifest::parse(&t).ok())?;
+    m.validate().ok()?;
     Some(m)
 }
 
 /// URL of an author's projects page (GitHub profile).
 pub fn author_url(author: &str) -> String {
     format!("https://github.com/{author}")
+}
+
+/// Lower-case hex SHA-256 of `data`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Download the bytes of an https URL (curl). None on failure.
+pub fn download(url: &str) -> Option<Vec<u8>> {
+    crate::mods::fetch_bytes(url)
+}
+
+/// Extract a zip archive's bytes into `dir` (creates it). Refuses path traversal.
+pub fn extract_zip(data: &[u8], dir: &std::path::Path) -> Result<(), String> {
+    use std::io::{Cursor, Read, Write};
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = file.enclosed_name() else { continue; };
+        let outpath = dir.join(rel);
+        let is_dir = file.name().map(|n| n.ends_with('/')).unwrap_or(false);
+        if is_dir {
+            std::fs::create_dir_all(&outpath).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(p) = outpath.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        let mut outfile = std::fs::File::create(&outpath).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 { break; }
+            outfile.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Install an approved project per user: fetch manifest, check pin + deny list, download, verify sha256,
+/// extract into install_dir, write winrust.toml. Returns the install dir.
+pub fn install_project(entry: &IndexEntry) -> Result<std::path::PathBuf, String> {
+    if entry.repo.trim().is_empty() {
+        return Err("missing repo".into());
+    }
+    let manifest = fetch_manifest(&entry.repo, &entry.commit).ok_or_else(|| "could not fetch manifest".to_string())?;
+    if !pin_matches(&manifest, entry, &entry.commit) {
+        return Err("manifest does not match the pinned index entry".into());
+    }
+    let deny = fetch_deny_list(crate::mods::DENY_LIST);
+    if is_blocked(&deny, &entry.commit, &manifest.sha256) {
+        return Err("project is on the deny list".into());
+    }
+    let bytes = download(&manifest.download).ok_or_else(|| "download failed".to_string())?;
+    if sha256_hex(&bytes).to_lowercase() != manifest.sha256.to_lowercase() {
+        return Err("download hash does not match the manifest".into());
+    }
+    let dir = install_dir(&entry.name);
+    let _ = remove_project(&entry.name);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if bytes.starts_with(b"PK") {
+        extract_zip(&bytes, &dir)?;
+    } else {
+        let fname = manifest.download.rsplit('/').next().unwrap_or("app.bin");
+        std::fs::write(dir.join(fname), &bytes).map_err(|e| e.to_string())?;
+    }
+    if let Some(text) = fetch_manifest_text(&entry.repo, &entry.commit) {
+        let _ = std::fs::write(dir.join("winrust.toml"), text);
+    } else {
+        // ensure is_installed marker exists
+        let _ = std::fs::write(dir.join("winrust.toml"), "");
+    }
+    Ok(dir)
 }
 
 /// URL of a GitHub Discussion for likes/comments on a project.
