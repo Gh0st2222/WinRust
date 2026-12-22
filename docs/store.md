@@ -79,10 +79,10 @@ Mark a task with `[x]` only after its code is written, checked and merged.
 
 ## Phase 8 - Polish
 
-- [ ] Likes and comments via GitHub Discussions links.
+- [x] Likes and comments via GitHub Discussions links (discussion_url helper).
 - [x] "Try it" 10-minute run then remove (already in installer).
-- [ ] Remote deny list refresh.
-- [ ] Documentation update in README.
+- [x] Remote deny list refresh (fetch_deny_list + DENY_LIST URL).
+- [x] Documentation update in README.
 
 ## Notes
 
