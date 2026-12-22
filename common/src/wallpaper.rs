@@ -51,6 +51,13 @@ fn modified(p: &Path) -> Option<SystemTime> {
 }
 
 /// Changes when another picture is chosen or the current one is rewritten.
+/// Sets the Windows desktop wallpaper to the given image file (any format GDI+ decodes).
+pub fn set(path: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW};
+    let w = wide(path);
+    unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, w.as_ptr() as *mut _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != 0 }
+}
+
 pub fn stamp() -> (Option<PathBuf>, Option<SystemTime>) {
     let src = source();
     let time = src.as_deref().and_then(modified);
