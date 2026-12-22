@@ -21,6 +21,8 @@ mod script;
 mod signed;
 #[path = "../store_win.rs"]
 mod store_win;
+#[path = "../issue_win.rs"]
+mod issue_win;
 #[path = "../script_host.rs"]
 mod script_host;
 #[path = "../mods_rt.rs"]
@@ -720,6 +722,8 @@ unsafe fn quick_act(h: HWND, act: &str) {
         winrust_common::proc::kill(pid);
     } else if act == "store" {
         store_win::open(h);
+    } else if act == "issue" {
+        issue_win::open(h);
     } else if act == "mods" {
         if let Some(d) = winrust_common::mods::dir() {
             let _ = fs::create_dir_all(&d);
