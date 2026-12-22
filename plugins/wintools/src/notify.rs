@@ -13,7 +13,7 @@ use std::ptr::{null, null_mut};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{FILETIME, SYSTEMTIME},
-    Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
+    Graphics::{Gdi::*},
     System::Time::{FileTimeToSystemTime, SystemTimeToFileTime},
     UI::Shell::ShellExecuteW,
 };
@@ -326,11 +326,7 @@ fn toast(title: &str, body: &str, open: Option<String>) {
     let geo = geometry(body, open.is_some());
     let h = window("wintools-toast", title, WIDTH, 100, toast_proc, WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED);
     let p = pal();
-    let rounded = unsafe {
-        let (round, border) = (2u32, p.line);
-        DwmSetWindowAttribute(h, 34, (&border as *const u32).cast(), 4);
-        DwmSetWindowAttribute(h, 33, (&round as *const u32).cast(), 4) == 0
-    };
+    let rounded = unsafe { winrust_common::style::apply_frame(h, None, Some(p.line)) };
     let mut area: RECT = unsafe { std::mem::zeroed() };
     unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0) };
     let gap = px(12);

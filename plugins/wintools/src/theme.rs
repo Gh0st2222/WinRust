@@ -7,7 +7,7 @@ use windows_sys::Win32::{
     Graphics::{Gdi::*},
     UI::Shell::{DefSubclassProc, SetWindowSubclass},
 };
-use winrust_common::style::{self, Style, pal};
+use winrust_common::style::{self, pal};
 
 thread_local! {
     static BG: Cell<(u32, isize)> = const { Cell::new((0, 0)) };
@@ -17,25 +17,17 @@ thread_local! {
 
 /// The interface face of the current style (for hand-painted text drawn with draw::Font).
 pub fn ui_face() -> &'static str {
-    face(style::style())
+    style::ui_face()
 }
 
 /// The interface font of the current style.
 pub fn ui_font() -> HFONT {
     FONT.with(|f| {
         if f.get() == 0 {
-            f.set(font(face(style::style()), 9) as isize);
+            f.set(font(style::ui_face(), 9) as isize);
         }
         f.get() as HFONT
     })
-}
-
-fn face(s: Style) -> &'static str {
-    match s {
-        Style::Terminal => "Consolas",
-        Style::Win98 => "Tahoma",
-        _ => "Segoe UI",
-    }
 }
 
 /// One brush for the colour in use. Menus keep the handle, so it is replaced only when the colour changes:
@@ -236,7 +228,8 @@ fn draw_button(c: &NMCUSTOMDRAW) -> Option<LRESULT> {
     let pressed = c.uItemState & CDIS_SELECTED != 0;
     let level = crate::anim::hover(h, c.uItemState & CDIS_HOT != 0);
     let active = !unsafe { GetPropW(h, w("wr-active").as_ptr()) }.is_null();
-    let radius = if style::style().square() { 0 } else { px(12) };
+    let st = style::style();
+    let radius = if st.square() { 0 } else { px(if st.flat() { 6 } else { 12 }) };
     let mix = crate::anim::mix;
     let caption = text(h);
     unsafe { SelectObject(c.hdc, send(h, WM_GETFONT, 0, 0) as HFONT) };

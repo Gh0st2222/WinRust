@@ -11,6 +11,7 @@ use super::*;
 
 /// A raised rounded surface: a hairline edge (a soft shadow on the light style) around `base`.
 pub(super) unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
+    let rad = if style().flat() { (rad + 1) / 2 } else { rad }; // the graphite style: half corners
     let light = style().light();
     if light {
         fill(dc, RECT { top: rc.top + sc(1), bottom: rc.bottom + sc(2), ..rc }, mix(pal().bg, pal().dim, 0.16), rad);

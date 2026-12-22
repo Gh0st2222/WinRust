@@ -304,8 +304,8 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             // drawn off screen first: painting every animation frame straight to the window flickered (#199)
             let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, r.right, r.bottom));
             let screen_bmp = SelectObject(dc, bmp);
-            fill(dc, r, pal().line, fly_px(12));
-            fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, fly_px(12));
+            fill(dc, r, pal().line, prad(fly_px(12)));
+            fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, prad(fly_px(12)));
             let over = over_idx();
             let cols = fly_cols(over.len());
             let f = hint_font(fly_px(12));
@@ -823,11 +823,16 @@ unsafe fn notice_geo(dc: HDC) -> NoticeGeo {
     NoticeGeo { w, h, thumb, title, count, sub, btns, track }
 }
 
+/// The popup's corner radius: the flat (graphite) style halves it.
+fn prad(rad: i32) -> i32 {
+    if style().flat() { (rad + 1) / 2 } else { rad }
+}
+
 /// A small pill: the bar's line around a slightly hovered inner, the widget pills' own style. `k`: how far
 /// the pointer has pushed the inner toward its hover colour.
 unsafe fn notice_pill(dc: HDC, r: RECT, hot: bool) {
-    fill(dc, r, pal().line, sc(8));
-    fill(dc, RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom - 1 }, mix(pal().bg, pal().hover, if hot { 0.4 } else { 0.8 }), sc(8));
+    fill(dc, r, pal().line, prad(sc(8)));
+    fill(dc, RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom - 1 }, mix(pal().bg, pal().hover, if hot { 0.4 } else { 0.8 }), prad(sc(8)));
 }
 
 /// The notice's bar (the prototype's horizontal line): the shot in a rounded card, a green dot before the
@@ -843,8 +848,8 @@ unsafe fn paint_notice_bar(dc: HDC, r: RECT) {
     // an icon-only pill draws its glyph in a square this big, centred: the optical size the labeled buttons'
     // 14-px icons have, so the folder and the × do not loom over the words beside them
     let sq = |rc: RECT, side: i32| RECT { left: (rc.left + rc.right - side) / 2, top: (rc.top + rc.bottom - side) / 2, right: (rc.left + rc.right + side) / 2, bottom: (rc.top + rc.bottom + side) / 2 };
-    fill(dc, r, pal().line, sc(14));
-    fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(14));
+    fill(dc, r, pal().line, prad(sc(14)));
+    fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, prad(sc(14)));
     draw_thumb(dc, geo.thumb, &thumb_path);
     // the green dot: the save went well
     let (cx, cy) = (geo.title.left - sc(10), (geo.title.top + geo.title.bottom) / 2);
@@ -995,8 +1000,8 @@ pub(super) unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
     if shot::notice_on() {
         paint_notice_bar(mdc, r);
     } else {
-        fill(mdc, r, pal().line, sc(8));
-        fill(mdc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(8));
+        fill(mdc, r, pal().line, prad(sc(8)));
+        fill(mdc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, prad(sc(8)));
         let f = tip_font();
         let of = SelectObject(mdc, f);
         SetBkMode(mdc, TRANSPARENT as i32);

@@ -34,6 +34,7 @@ pub struct Theme {
     pub accent: Rgb,
     pub on_accent: Rgb,
     pub square: bool, // the style has square corners (Terminal, Windows 98)
+    pub flat: bool, // the graphite style: half corners, mono metadata
     pub heat0: Rgb, // «тепловая» подсветка ячеек: от малого значения
     pub heat1: Rgb, // … до большого
     pub warn: Rgb,
@@ -55,6 +56,7 @@ pub fn theme(dark: bool) -> Theme {
             accent: Rgb(10, 132, 255),
             on_accent: Rgb(0, 0, 0),
             square: false,
+            flat: false,
             heat0: Rgb(16, 34, 60),
             heat1: Rgb(20, 98, 196),
             warn: Rgb(255, 214, 10),
@@ -74,6 +76,7 @@ pub fn theme(dark: bool) -> Theme {
             accent: Rgb(0, 113, 227),
             on_accent: Rgb(255, 255, 255),
             square: false,
+            flat: false,
             heat0: Rgb(232, 241, 253),
             heat1: Rgb(102, 166, 240),
             warn: Rgb(178, 110, 0),
@@ -102,6 +105,7 @@ pub fn winrust_theme() -> Theme {
         accent,
         on_accent: c(winrust_common::style::on_accent()),
         square: s.square(),
+        flat: s.flat(),
         // Keep metric fills dark enough for the normal text colour; a near-white accent would otherwise wash it out.
         heat0: bg.lerp(accent, 0.08),
         heat1: bg.lerp(accent, if dark { 0.32 } else { 0.42 }),
@@ -150,10 +154,11 @@ pub enum Font {
     Icons,    // значки (Segoe Fluent Icons)
     IconsSm,
     Search,   // native search and run fields
+    UiMeta,   // the mono metadata face of the graphite style, else the body face
 }
 
 pub struct Fonts {
-    f: [HFONT; 9],
+    f: [HFONT; 10],
 }
 
 fn mk(face: &str, px: i32, weight: i32) -> HFONT {
@@ -182,6 +187,7 @@ impl Fonts {
                 mk(icon_face(), p(16.0), 400),
                 mk(icon_face(), p(13.0), 400),
                 mk(face, p(17.0), 400),
+                mk(winrust_common::style::meta_face(), p(12.0), 400),
             ],
         }
     }
@@ -236,7 +242,13 @@ impl<'a> G<'a> {
     }
 
     pub fn round(&self, r: R, radius: i32, fill: Option<Rgb>, border: Option<Rgb>) {
-        let radius = if self.th.square { 0 } else { radius };
+        let radius = if self.th.square {
+            0
+        } else if self.th.flat {
+            (radius + 1) / 2 // the graphite style: half corners
+        } else {
+            radius
+        };
         unsafe {
             let brush: HBRUSH = match fill {
                 Some(c) => CreateSolidBrush(c.c()),

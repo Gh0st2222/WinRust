@@ -1854,8 +1854,16 @@ pub fn gdiplus_start() {
 }
 
 /// Fills `r` (right / bottom exclusive) in `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased.
+/// The flat (graphite) style halves every corner: its chrome is squarer than the rounded defaults.
 pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
-    let rad = if winrust_common::style::style().square() { 0 } else { rad };
+    let st = winrust_common::style::style();
+    let rad = if st.square() {
+        0
+    } else if st.flat() {
+        (rad + 1) / 2
+    } else {
+        rad
+    };
     use windows_sys::Win32::Graphics::GdiPlus::*;
     let (wd, ht) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
     if wd <= 0.0 || ht <= 0.0 { return; }

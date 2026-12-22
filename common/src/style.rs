@@ -1490,15 +1490,16 @@ pub unsafe fn set_glass(hwnd: windows_sys::Win32::Foundation::HWND, tint: u32, a
 ///
 /// # Safety
 /// `hwnd` must be a valid, live window handle for the duration of this call.
-pub unsafe fn apply_frame(hwnd: windows_sys::Win32::Foundation::HWND, caption: Option<u32>, border: Option<u32>) {
+pub unsafe fn apply_frame(hwnd: windows_sys::Win32::Foundation::HWND, caption: Option<u32>, border: Option<u32>) -> bool {
     let s = style();
     let p = pal();
     let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
     set(20, !s.light() as u32); // immersive dark mode, except on the light styles
-    set(33, if s.square() { 1 } else if s.flat() { 3 } else { 2 }); // corners: square / small round / round
+    let round = set(33, if s.square() { 1 } else if s.flat() { 3 } else { 2 }); // corners: square / small round / round
     set(34, border.unwrap_or(p.line)); // the border; a hairline on the flat styles
     set(35, caption.unwrap_or(p.bg)); // the caption
     set(36, p.text); // the caption text
+    round == 0 // false on older Windows, where the app draws its own border instead
 }
 /// The icon font: Segoe Fluent Icons (Windows 11, same code points) or Segoe MDL2 Assets.
 pub fn icon_face() -> &'static str {

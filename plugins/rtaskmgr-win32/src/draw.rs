@@ -95,7 +95,12 @@ impl App {
             let ir = R::new(r.l, r.t, r.l + g.px(NAV_W), r.b);
             g.glyph(ir, icon, if sel { th.accent } else { th.text }, false);
             if ui.nav_open {
-                g.text(R::new(r.l + g.px(NAV_W), r.t, r.r - g.px(8.0), r.b), label, Font::Ui, th.text);
+                if th.flat {
+                    // the graphite look: uppercase mono labels
+                    g.text(R::new(r.l + g.px(NAV_W), r.t, r.r - g.px(8.0), r.b), &label.to_uppercase(), Font::UiMeta, th.text);
+                } else {
+                    g.text(R::new(r.l + g.px(NAV_W), r.t, r.r - g.px(8.0), r.b), label, Font::Ui, th.text);
+                }
             }
         }
     }
@@ -118,7 +123,7 @@ impl App {
             }
             let c = if enabled { th.text } else { th.dim.lerp(th.bg, 0.35) };
             let gr = R::new(r.l + g.px(8.0), r.t, r.l + g.px(30.0), r.b);
-            g.glyph(gr, *glyph, if enabled && *btn == Btn::Efficiency { Rgb(48, 209, 88) } else { c }, true);
+            g.glyph(gr, *glyph, if enabled && *btn == Btn::Efficiency && !th.flat { Rgb(48, 209, 88) } else { c }, true);
             if !label.is_empty() {
                 g.text(R::new(r.l + g.px(32.0), r.t, r.r - g.px(8.0), r.b), label, Font::Ui, c);
             }
