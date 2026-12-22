@@ -16,7 +16,7 @@ pub(crate) use {explorer::*, journal::*, put::*, search::*, session::*, taskmgr:
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
     // reg.exe: HKCU means the signed-in user's, not the elevated account's (see session.rs)
     let owned: Vec<String> = if prog == "reg" { i18n::reg::user_args(args) } else { args.iter().map(|a| a.to_string()).collect() };
-    let o = Command::new(prog).args(&owned).creation_flags(0x0800_0000).output().map_err(|e| format!("{prog}: {e}"))?;
+    let o = Command::new(winrust_common::launch::system_program(prog)).args(&owned).creation_flags(0x0800_0000).output().map_err(|e| format!("{prog}: {e}"))?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     } else {
@@ -85,13 +85,14 @@ pub(crate) fn reg_str(key: &str, name: &str) -> Option<String> {
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
 
-/// Update without rebuilding the launcher: an exe in `payload\` next to this one (or two levels up, the cargo
-/// target\release layout) wins over the embedded copy. Trust level = the launcher exe's own folder. Two levels up only from
-/// target\release: from C:\Program Files\WinRust it would be C:\payload, which any user may create.
+/// Update without rebuilding the launcher: from a cargo `target\release` build an exe in the repository's `payload\`
+/// wins over the embedded copy (two levels up). Only that layout is trusted: a `payload\` next to the launcher could
+/// be a user's Downloads folder, and an installer started from there must never unpack the user's exes into Program
+/// Files and SYSTEM tasks.
 pub(crate) fn disk_payload() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let d = exe.parent()?;
-    [Some(d.join("payload")), d.ends_with(r"target\release").then(|| d.join(r"..\..\payload"))].into_iter().flatten().find(|p| p.is_dir())
+    d.ends_with(r"target\release").then(|| d.join(r"..\..\payload")).filter(|p| p.is_dir())
 }
 
 /// Unpacks the `need`ed bundled plugins, runs `f` on them, deletes them. The folder is under Program Files (admin-only writable),

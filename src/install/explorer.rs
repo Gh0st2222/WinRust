@@ -451,14 +451,14 @@ pub(crate) fn rx_install() -> Result<(), String> {
         let _ = fs::create_dir_all(lnk.parent().unwrap());
         soft(t!("overlay не запущен сейчас: он стартует при следующем входе", "overlay is not running now: it starts at the next logon", ja: "オーバーレイは現在動作していません: 次回のログオン時に起動します", pt: "o overlay não está em execução agora: ele inicia no próximo logon", zh: "rs-overlay 当前未运行：它会在下次登录时启动", es: "el overlay no está en marcha ahora: se iniciará en el próximo inicio de sesión", de: "overlay läuft derzeit nicht: Es startet bei der nächsten Anmeldung", fr: "la surcouche n’est pas active pour le moment : elle démarrera à la prochaine ouverture de session", tr: "Arayüz şuan çalışmıyor:bir sonraki açışında belki gözükür", tw: "overlay 目前未執行：它將在下次登入時啟動"), shortcut(&lnk, &sh, "--overlay"));
         if !(task_ok && crate::task::run("rs-overlay").is_ok()) {
-            let _ = Command::new("explorer.exe").arg(&lnk).spawn();
+            let _ = Command::new(winrust_common::launch::system_program("explorer.exe")).arg(&lnk).spawn();
         }
         Ok(())
     });
     // An update that failed after the overlay was stopped (the antivirus took the new rs-shell.exe, a registry write was
     // denied): start the installed one again instead of leaving the session without its desktop until the next sign-in.
     if r.is_err() && stopped && !first_setup && rx_dir().join("rs-shell.exe").is_file() && crate::task::run("rs-overlay").is_err() {
-        let _ = Command::new("explorer.exe").arg(rx_lnk()).spawn();
+        let _ = Command::new(winrust_common::launch::system_program("explorer.exe")).arg(rx_lnk()).spawn();
     }
     r
 }

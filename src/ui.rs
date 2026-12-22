@@ -1015,7 +1015,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             repaint();
         }
         (_, ID_UPDATE) => {
-            let _ = Command::new("explorer.exe").arg(format!("{}/latest", update::BASE)).spawn();
+            let _ = Command::new(winrust_common::launch::system_program("explorer.exe")).arg(format!("{}/latest", update::BASE)).spawn();
         }
         (_, ID_SHORTCUTS) => {
             let _ = winrust_common::shortcuts::open_tool(None);
@@ -1130,7 +1130,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             // the installer runs elevated: explorer.exe opens Settings as the desktop user; one click there sets the default
             // RegisteredApplications keeps the English name in every UI language
             let uri = winrust_common::settings::default_apps_uri("WinRust Notepad");
-            let _ = Command::new("explorer.exe").arg(uri).spawn();
+            let _ = Command::new(winrust_common::launch::system_program("explorer.exe")).arg(uri).spawn();
         }
         (3, ID_BACK) => {
             reset_selection();

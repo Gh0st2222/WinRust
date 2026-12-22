@@ -200,8 +200,12 @@ pub(crate) fn user_task(name: &str, exe: &Path, args: &str, highest: bool, when:
 pub(crate) fn profile_path() -> String {
     match env::var(i18n::reg::SID_ENV).ok().filter(|s| i18n::reg::valid_sid(s)) {
         Some(sid) => format!(
-            r"$h=(Get-ItemProperty 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}').ProfileImagePath; $d=(Get-ItemProperty 'Registry::HKEY_USERS\{sid}\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders').Personal; $d=[Environment]::ExpandEnvironmentVariables($d.Replace('%USERPROFILE%',$h)); $p=Join-Path $d ($(if($PSVersionTable.PSEdition -eq 'Core'){{'PowerShell'}}else{{'WindowsPowerShell'}}) + '\Microsoft.PowerShell_profile.ps1');"
+            r"$h=(Get-ItemProperty 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}').ProfileImagePath; $d=(Get-ItemProperty 'Registry::HKEY_USERS\{sid}\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders').Personal; $d=[Environment]::ExpandEnvironmentVariables($d.Replace('%USERPROFILE%',$h)); $p=Join-Path $d ($(if($PSVersionTable.PSEdition -eq 'Core'){{'PowerShell'}}else{{'WindowsPowerShell'}}) + '\Microsoft.PowerShell_profile.ps1'); {PROFILE_GUARD}"
         ),
         None => "$p=$PROFILE;".into(),
     }
 }
+
+/// Runs before the profile is read, written or deleted: the path comes from the signed-in user's own registry and
+/// folders, so a junction or a hardlink there must not lead the elevated write somewhere else.
+const PROFILE_GUARD: &str = r#"$rp=[IO.FileAttributes]::ReparsePoint; $x=Split-Path $p -Parent; while($x){$i=Get-Item -LiteralPath $x -Force -ErrorAction SilentlyContinue; if($i -and ($i.Attributes -band $rp)){throw "profile folder is a link: $x"}; $x=Split-Path $x -Parent}; $f=Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue; if($f -and $f.LinkType){throw "profile file is a link: $p"};"#;
