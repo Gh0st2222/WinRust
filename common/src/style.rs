@@ -1451,6 +1451,12 @@ pub fn ui_face() -> &'static str {
     }
 }
 
+/// The font of technical metadata: the small uppercase captions of the flat (graphite) style. The terminal style's
+/// body font is already the mono one, so there `ui_face` answers.
+pub fn meta_face() -> &'static str {
+    if style().flat() { "Consolas" } else { ui_face() }
+}
+
 /// Puts DWM's frosted glass behind `hwnd` (`tint` a COLORREF laid over the blur with `alpha` 0..255), or takes it off
 /// (`alpha` None). GDI paints alpha 0, so DWM adds the painted colours onto the blur: black stays clear glass, white
 /// text stays white. Undocumented (user32!SetWindowCompositionAttribute) but stable since Windows 10 1803; does nothing

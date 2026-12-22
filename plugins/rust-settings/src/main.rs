@@ -241,6 +241,7 @@ struct App {
     dpi: i32,
     fonts: [isize; 6], // see refresh_fonts
     mono: bool,        // the fonts are the monospace ones of the terminal/tiling styles
+    flat: bool,        // the section headers use the mono metadata face (the graphite style)
     pending: u32,      // seconds left to confirm a display change; 0 = nothing to confirm
     drag: Option<audio::Src>, // a volume slider is being dragged
     scroll: i32,       // how far the rows are scrolled up, logical px
@@ -329,6 +330,7 @@ struct Theme {
     dim: u32,
     off: u32,
     square: bool,
+    flat: bool, // the graphite look: hairline chrome, mono uppercase section bands, outlined controls
 }
 
 use winrust_common::style::rgb;
