@@ -360,7 +360,7 @@ Depuis un terminal **avec les droits administrateur** :
 plugin-launcher list
 plugin-launcher install <plugin>... --yes (un ou plusieurs noms, ou `all` pour les composants par défaut ; sans --yes, seuls les avertissements sont affichés)
 plugin-launcher install <plugin>...|all --dry-run --json
-plugin-launcher update <plugin>|all        (réinstalle depuis payload\ à côté de l’exécutable)
+plugin-launcher update <plugin>|all        (réinstalle depuis payload\ dans une compilation cargo target\release)
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (tout supprimer)
 plugin-launcher try [minutes]            (barre pendant 15 min depuis un dossier temporaire, puis retour à l’état initial)

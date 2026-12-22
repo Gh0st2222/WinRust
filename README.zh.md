@@ -342,7 +342,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
 plugin-launcher list
 plugin-launcher install <plugin>... --yes (一个或多个名字，或者 `all` 表示默认组件；不带 --yes 时只打印警告)
-plugin-launcher update <plugin>|all        (从 exe 旁边的 payload\ 重装)
+plugin-launcher update <plugin>|all        (在 cargo target\release 构建中从 payload\ 重装)
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (全部移除)
 plugin-launcher try [分钟]               (从临时文件夹试用任务栏 15 分钟，之后一切恢复原样)

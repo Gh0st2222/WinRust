@@ -363,7 +363,7 @@ From a terminal **with administrator rights**:
 plugin-launcher list
 plugin-launcher install <plugin>... --yes (one or more names, or `all` for the default components; without --yes it only prints warnings)
 plugin-launcher install <plugin>...|all --dry-run --json
-plugin-launcher update <plugin>|all        (reinstall from payload\ next to the exe)
+plugin-launcher update <plugin>|all        (reinstall from payload\ in a cargo target\release build)
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (remove everything)
 plugin-launcher try [minutes]            (the bar for 15 min from a temporary folder, then everything as it was)

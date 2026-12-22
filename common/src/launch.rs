@@ -54,7 +54,7 @@ fn cpl_target(target: &str) -> String {
     if target.contains(['\\', '/', ':']) {
         target.to_string()
     } else {
-        format!("{}\\System32\\{}", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()), target)
+        format!("{}\\{}", system32_dir(), target)
     }
 }
 
@@ -64,7 +64,7 @@ fn exe_target(target: &str) -> String {
     if target.contains(['\\', '/', ':']) {
         return target.to_string();
     }
-    let full = format!("{}\\System32\\{}", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()), target);
+    let full = format!("{}\\{}", system32_dir(), target);
     if Path::new(&full).is_file() { full } else { target.to_string() }
 }
 
@@ -477,7 +477,7 @@ mod tests {
     fn cpl_targets_become_control_args() {
         // the Start list holds C:\Windows\System32\appwiz.cpl; the shell has no "open" verb for a raw .cpl, so it
         // must go to control.exe (see program()): a full path stays as it is, a bare name gets System32
-        assert_eq!(cpl_target("appwiz.cpl").to_lowercase(), r"C:\Windows\System32\appwiz.cpl".to_lowercase());
+        assert_eq!(cpl_target("appwiz.cpl").to_lowercase(), format!("{}\\appwiz.cpl", super::system32_dir()).to_lowercase());
         assert_eq!(cpl_target(r"C:\Windows\System32\appwiz.cpl"), r"C:\Windows\System32\appwiz.cpl");
         assert_eq!(cpl_target(r"D:\tools\test.cpl"), r"D:\tools\test.cpl");
     }
