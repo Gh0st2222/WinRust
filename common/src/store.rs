@@ -1,0 +1,498 @@
+//! The WinRust Store: manifests, the approved-project index, the deny list and submission helpers.
+//!
+//! WinRust keeps no project data. A project carries its own `winrust.toml`, media and downloads in its
+//! repository; WinRust keeps only an index of approved projects and their file hashes.
+use std::fmt::Write as _;
+
+/// The categories a project can belong to.
+pub const CATEGORIES: &[&str] = &[
+    "Apps",
+    "Themes",
+    "Wallpapers",
+    "Mods",
+    "Tools",
+    "Games",
+    "Fun",
+    "Productivity",
+];
+
+/// A project's manifest, read from `winrust.toml` in its repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Manifest {
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub version: String,
+    pub download: String,
+    pub sha256: String,
+    pub icon: String,
+    pub screenshots: Vec<String>,
+    pub video: Option<String>,
+    pub permissions: Vec<String>,
+}
+
+impl Manifest {
+    /// Parse a `winrust.toml` text into a `Manifest`. Unknown keys are ignored.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut m = Manifest {
+            name: String::new(),
+            description: String::new(),
+            category: String::new(),
+            version: String::new(),
+            download: String::new(),
+            sha256: String::new(),
+            icon: String::new(),
+            screenshots: Vec::new(),
+            video: None,
+            permissions: Vec::new(),
+        };
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            // array values may span one line only in this simple format
+            let Some((key, value)) = line.split_once('=') else {
+                return Err(format!("bad line: {line}"));
+            };
+            let key = key.trim();
+            let value = value.trim();
+            match key {
+                "name" => m.name = parse_string(value)?,
+                "description" => m.description = parse_string(value)?,
+                "category" => m.category = parse_string(value)?,
+                "version" => m.version = parse_string(value)?,
+                "download" => m.download = parse_string(value)?,
+                "sha256" => m.sha256 = parse_string(value)?,
+                "icon" => m.icon = parse_string(value)?,
+                "video" => m.video = Some(parse_string(value)?),
+                "screenshots" => m.screenshots = parse_array(value)?,
+                "permissions" => m.permissions = parse_array(value)?,
+                _ => {}
+            }
+        }
+        Ok(m)
+    }
+
+    /// Check that the manifest has the required fields and sane values.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("name is required".into());
+        }
+        if self.name.chars().count() > 64 {
+            return Err("name is too long".into());
+        }
+        if self.description.trim().is_empty() {
+            return Err("description is required".into());
+        }
+        if self.description.chars().count() > 280 {
+            return Err("description is too long".into());
+        }
+        if !CATEGORIES.iter().any(|c| c.eq_ignore_ascii_case(&self.category)) {
+            return Err(format!("unknown category: {}", self.category));
+        }
+        if self.version.trim().is_empty() {
+            return Err("version is required".into());
+        }
+        if !self.download.starts_with("https://") {
+            return Err("download must be an https URL".into());
+        }
+        if self.sha256.len() != 64 || !self.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("sha256 must be 64 hex characters".into());
+        }
+        if self.icon.trim().is_empty() {
+            return Err("icon is required".into());
+        }
+        for s in &self.screenshots {
+            if s.trim().is_empty() {
+                return Err("empty screenshot path".into());
+            }
+        }
+        if let Some(v) = &self.video {
+            if !v.starts_with("https://") {
+                return Err("video must be an https URL".into());
+            }
+        }
+        for p in &self.permissions {
+            if p.trim().is_empty() {
+                return Err("empty permission".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse_string(value: &str) -> Result<String, String> {
+    let v = value.trim();
+    if !(v.starts_with('"') && v.ends_with('"') && v.len() >= 2) {
+        return Err(format!("expected a quoted string, got: {v}"));
+    }
+    let inner = &v[1..v.len() - 1];
+    Ok(unescape(inner))
+}
+
+fn parse_array(value: &str) -> Result<Vec<String>, String> {
+    let v = value.trim();
+    if !v.starts_with('[') || !v.ends_with(']') {
+        return Err(format!("expected an array, got: {v}"));
+    }
+    let inner = v[1..v.len() - 1].trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    // split on commas that are outside quotes
+    let mut cur = String::new();
+    let mut in_str = false;
+    let mut esc = false;
+    for ch in inner.chars() {
+        if esc {
+            cur.push(ch);
+            esc = false;
+            continue;
+        }
+        if ch == '\\' {
+            cur.push(ch);
+            esc = true;
+            continue;
+        }
+        if ch == '"' {
+            in_str = !in_str;
+            cur.push(ch);
+            continue;
+        }
+        if ch == ',' && !in_str {
+            let s = cur.trim();
+            if !s.is_empty() {
+                out.push(parse_string(s)?);
+            }
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    let s = cur.trim();
+    if !s.is_empty() {
+        out.push(parse_string(s)?);
+    }
+    Ok(out)
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// One row of the approved-project index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexEntry {
+    pub file: String,
+    pub commit: String,
+    pub sha256: String,
+    pub name: String,
+    pub category: String,
+    pub author: String,
+}
+
+/// Parse the index file. Lines starting with `#` or blank are skipped.
+/// Format: `file | commit | sha256 | name | category | author`
+pub fn parse_index(text: &str) -> Vec<IndexEntry> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+        if parts.len() < 6 {
+            continue;
+        }
+        out.push(IndexEntry {
+            file: parts[0].to_string(),
+            commit: parts[1].to_string(),
+            sha256: parts[2].to_string(),
+            name: parts[3].to_string(),
+            category: parts[4].to_string(),
+            author: parts[5].to_string(),
+        });
+    }
+    out
+}
+
+/// Write the index file.
+pub fn write_index(entries: &[IndexEntry]) -> String {
+    let mut s = String::from("# file | commit | sha256 | name | category | author\n");
+    for e in entries {
+        let _ = writeln!(
+            s,
+            "{} | {} | {} | {} | {} | {}",
+            e.file, e.commit, e.sha256, e.name, e.category, e.author
+        );
+    }
+    s
+}
+
+/// True when a manifest's download hash matches the pinned index entry and commit.
+pub fn pin_matches(manifest: &Manifest, entry: &IndexEntry, commit: &str) -> bool {
+    entry.commit == commit
+        && entry.sha256.eq_ignore_ascii_case(&manifest.sha256)
+        && entry.file == manifest.download.rsplit('/').next().unwrap_or(&manifest.download)
+}
+
+/// A blocked entry: a (commit, sha256) pair that must never be installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    pub commit: String,
+    pub sha256: String,
+}
+
+/// Parse a deny list. Lines: `commit sha256` or `commit | sha256`.
+pub fn parse_deny_list(text: &str) -> Vec<Blocked> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (c, h) = if line.contains('|') {
+            let p: Vec<&str> = line.split('|').map(str::trim).collect();
+            if p.len() < 2 {
+                continue;
+            }
+            (p[0], p[1])
+        } else {
+            let p: Vec<&str> = line.split_whitespace().collect();
+            if p.len() < 2 {
+                continue;
+            }
+            (p[0], p[1])
+        };
+        out.push(Blocked {
+            commit: c.to_string(),
+            sha256: h.to_string(),
+        });
+    }
+    out
+}
+
+/// True when the given commit/hash is on the deny list.
+pub fn is_blocked(list: &[Blocked], commit: &str, sha256: &str) -> bool {
+    list.iter()
+        .any(|b| b.commit == commit && b.sha256.eq_ignore_ascii_case(sha256))
+}
+
+/// Build a pre-filled GitHub issue URL for submitting a project.
+/// `repo` is like "owner/name". `kind` is "bug", "idea", "question" or "security".
+pub fn issue_url(repo: &str, title: &str, body: &str) -> String {
+    let mut s = format!("https://github.com/{repo}/issues/new?");
+    let _ = write!(s, "title={}", url_encode(title));
+    let _ = write!(s, "&body={}", url_encode(body));
+    s
+}
+
+/// Build a pre-filled GitHub pull request URL for submitting a project.
+pub fn compare_url(repo: &str, branch: &str) -> String {
+    format!("https://github.com/{repo}/compare/main...{branch}?expand=1")
+}
+
+/// A small percent-encoder for query values (ASCII-safe).
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => {
+                let _ = write!(out, "%{:02X}", b);
+            }
+        }
+    }
+    out
+}
+
+/// Open a URL in the default browser. Returns true on success.
+pub fn open_in_browser(url: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        Command::new("cmd")
+            .args(["/c", "start", "", url])
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
+        false
+    }
+}
+
+/// Build the body for the issue tool: type, description, version info, optional logs.
+pub fn issue_tool_body(kind: &str, description: &str, version: &str, win_build: u32, logs: Option<&str>) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "Type: {kind}");
+    let _ = writeln!(s);
+    let _ = writeln!(s, "{description}");
+    let _ = writeln!(s);
+    let _ = writeln!(s, "---");
+    let _ = writeln!(s, "WinRust: {version}");
+    let _ = writeln!(s, "Windows build: {win_build}");
+    if let Some(l) = logs {
+        if !l.trim().is_empty() {
+            let _ = writeln!(s);
+            let _ = writeln!(s, "<details><summary>Logs</summary>");
+            let _ = writeln!(s, "```text");
+            let _ = writeln!(s, "{l}");
+            let _ = writeln!(s, "```");
+            let _ = writeln!(s, "</details>");
+        }
+    }
+    s
+}
+
+/// Security reports go to the private advisory page, not a public issue.
+pub fn advisory_url(repo: &str) -> String {
+    format!("https://github.com/{repo}/security/advisories/new")
+}
+
+/// Build the body text for a project submission issue.
+pub fn submission_body(manifest: &Manifest, repo_link: &str) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "## Submission");
+    let _ = writeln!(s, "Repository: {repo_link}");
+    let _ = writeln!(s);
+    let _ = writeln!(s, "### Manifest");
+    let _ = writeln!(s, "```toml");
+    let _ = writeln!(s, "name = \"{}\"", manifest.name);
+    let _ = writeln!(s, "description = \"{}\"", manifest.description);
+    let _ = writeln!(s, "category = \"{}\"", manifest.category);
+    let _ = writeln!(s, "version = \"{}\"", manifest.version);
+    let _ = writeln!(s, "download = \"{}\"", manifest.download);
+    let _ = writeln!(s, "sha256 = \"{}\"", manifest.sha256);
+    let _ = writeln!(s, "icon = \"{}\"", manifest.icon);
+    if !manifest.screenshots.is_empty() {
+        let _ = writeln!(s, "screenshots = {:?}", manifest.screenshots);
+    }
+    if let Some(v) = &manifest.video {
+        let _ = writeln!(s, "video = \"{v}\"");
+    }
+    if !manifest.permissions.is_empty() {
+        let _ = writeln!(s, "permissions = {:?}", manifest.permissions);
+    }
+    let _ = writeln!(s, "```");
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+name = "Deskpet"
+description = "A small cat that lives on your taskbar"
+category = "Fun"
+version = "1.2.0"
+download = "https://github.com/user/deskpet/releases/download/v1.2.0/deskpet.zip"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+icon = "store/icon.png"
+screenshots = ["store/1.png", "store/2.png"]
+video = "https://youtu.be/abc"
+permissions = ["network"]
+"#;
+
+    #[test]
+    fn parse_manifest() {
+        let m = Manifest::parse(SAMPLE).unwrap();
+        assert_eq!(m.name, "Deskpet");
+        assert_eq!(m.category, "Fun");
+        assert_eq!(m.screenshots, vec!["store/1.png", "store/2.png"]);
+        assert_eq!(m.permissions, vec!["network"]);
+        assert_eq!(m.video.as_deref(), Some("https://youtu.be/abc"));
+    }
+
+    #[test]
+    fn validate_manifest() {
+        let m = Manifest::parse(SAMPLE).unwrap();
+        assert!(m.validate().is_ok());
+        let mut bad = m.clone();
+        bad.sha256 = "zzz".into();
+        assert!(bad.validate().is_err());
+        let mut bad2 = m.clone();
+        bad2.category = "Nope".into();
+        assert!(bad2.validate().is_err());
+    }
+
+    #[test]
+    fn parse_index_roundtrip() {
+        let idx = "deskpet.zip | abc123 | aaaa | Deskpet | Fun | user\n";
+        let v = parse_index(idx);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].name, "Deskpet");
+        let out = write_index(&v);
+        assert!(out.contains("Deskpet"));
+    }
+
+    #[test]
+    fn deny_list() {
+        let t = "abc123 aaaa\n";
+        let l = parse_deny_list(t);
+        assert!(is_blocked(&l, "abc123", "aaaa"));
+        assert!(!is_blocked(&l, "abc123", "bbbb"));
+    }
+
+    #[test]
+    fn url_encode_and_issue() {
+        let u = issue_url("o/r", "hi there", "line1\nline2");
+        assert!(u.starts_with("https://github.com/o/r/issues/new?"));
+        assert!(u.contains("title=hi+there"));
+    }
+
+    #[test]
+    fn issue_tool_body_includes_versions() {
+        let b = issue_tool_body("Bug", "it broke", "0.8.8", 22000, Some("log line"));
+        assert!(b.contains("Type: Bug"));
+        assert!(b.contains("WinRust: 0.8.8"));
+        assert!(b.contains("Windows build: 22000"));
+        assert!(b.contains("log line"));
+    }
+
+    #[test]
+    fn advisory_url_is_private() {
+        assert_eq!(advisory_url("o/r"), "https://github.com/o/r/security/advisories/new");
+    }
+
+    #[test]
+    fn pin_matches_works() {
+        let m = Manifest::parse(SAMPLE).unwrap();
+        let e = IndexEntry {
+            file: "deskpet.zip".into(),
+            commit: "c1".into(),
+            sha256: m.sha256.clone(),
+            name: m.name.clone(),
+            category: m.category.clone(),
+            author: "user".into(),
+        };
+        assert!(pin_matches(&m, &e, "c1"));
+        assert!(!pin_matches(&m, &e, "c2"));
+    }
+}

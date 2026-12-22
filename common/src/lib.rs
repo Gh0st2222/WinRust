@@ -44,6 +44,7 @@ pub mod search;
 pub mod settings;
 pub mod shortcuts;
 pub mod startup;
+pub mod store;
 pub mod style;
 pub mod tables;
 pub mod touch;

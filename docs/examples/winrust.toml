@@ -1,0 +1,10 @@
+name = "Deskpet"
+description = "A small cat that lives on your taskbar"
+category = "Fun"
+version = "1.2.0"
+download = "https://github.com/user/deskpet/releases/download/v1.2.0/deskpet.zip"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+icon = "store/icon.png"
+screenshots = ["store/1.png", "store/2.png"]
+video = "https://youtu.be/abc"
+permissions = ["network"]
