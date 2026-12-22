@@ -210,6 +210,7 @@ pub struct IndexEntry {
     pub name: String,
     pub category: String,
     pub author: String,
+    pub repo: String,
 }
 
 /// Parse the index file. Lines starting with `#` or blank are skipped.
@@ -232,6 +233,7 @@ pub fn parse_index(text: &str) -> Vec<IndexEntry> {
             name: parts[3].to_string(),
             category: parts[4].to_string(),
             author: parts[5].to_string(),
+            repo: parts.get(6).copied().unwrap_or("").to_string(),
         });
     }
     out
@@ -239,12 +241,12 @@ pub fn parse_index(text: &str) -> Vec<IndexEntry> {
 
 /// Write the index file.
 pub fn write_index(entries: &[IndexEntry]) -> String {
-    let mut s = String::from("# file | commit | sha256 | name | category | author\n");
+    let mut s = String::from("# file | commit | sha256 | name | category | author | repo\n");
     for e in entries {
         let _ = writeln!(
             s,
-            "{} | {} | {} | {} | {} | {}",
-            e.file, e.commit, e.sha256, e.name, e.category, e.author
+            "{} | {} | {} | {} | {} | {} | {}",
+            e.file, e.commit, e.sha256, e.name, e.category, e.author, e.repo
         );
     }
     s
@@ -347,6 +349,15 @@ pub fn install_dir(project: &str) -> std::path::PathBuf {
 /// True if a project is installed per user.
 pub fn is_installed(project: &str) -> bool {
     install_dir(project).join("winrust.toml").is_file()
+}
+
+/// Remove a project installed per user. Returns Ok even if the folder is already gone.
+pub fn remove_project(project: &str) -> Result<(), String> {
+    let d = install_dir(project);
+    if d.exists() {
+        std::fs::remove_dir_all(&d).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// URL of an author's projects page (GitHub profile).
@@ -475,12 +486,22 @@ permissions = ["network"]
 
     #[test]
     fn parse_index_roundtrip() {
-        let idx = "deskpet.zip | abc123 | aaaa | Deskpet | Fun | user\n";
+        let idx = "deskpet.zip | abc123 | aaaa | Deskpet | Fun | user | user/deskpet\n";
         let v = parse_index(idx);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].name, "Deskpet");
+        assert_eq!(v[0].repo, "user/deskpet");
         let out = write_index(&v);
         assert!(out.contains("Deskpet"));
+        assert!(out.contains("user/deskpet"));
+    }
+
+    #[test]
+    fn parse_index_accepts_missing_repo() {
+        let idx = "deskpet.zip | abc123 | aaaa | Deskpet | Fun | user\n";
+        let v = parse_index(idx);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].repo, "");
     }
 
     #[test]
@@ -522,6 +543,7 @@ permissions = ["network"]
             name: m.name.clone(),
             category: m.category.clone(),
             author: "user".into(),
+            repo: "user/deskpet".into(),
         };
         assert!(pin_matches(&m, &e, "c1"));
         assert!(!pin_matches(&m, &e, "c2"));

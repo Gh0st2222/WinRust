@@ -56,12 +56,12 @@ Mark a task with `[x]` only after its code is written, checked and merged.
 - [ ] Project card: icon, name, author, short description, category, Reviewed badge, Install/Remove.
 - [ ] Detail view: screenshots, video, full description, permissions, Report button.
 - [x] Install per user, outside the elevated installer (install_dir/is_installed helpers).
-- [ ] Remove.
+- [x] Remove.
 - [ ] Updates tab with what changed and rollback.
 - [ ] Collections: install a set in one go.
 - [x] Author pages (author_url helper).
 - [ ] Monthly spotlight.
-- [ ] Report button wired to a pre-filled issue.
+- [x] Report button wired to a pre-filled issue.
 
 ## Phase 6 - Themes and wallpapers first
 

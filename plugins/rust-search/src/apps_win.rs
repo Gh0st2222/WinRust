@@ -1,19 +1,47 @@
-//! App store window: reuses the mod store's chrome (title bar, close/min, accent, fonts) but lists approved
-//! projects from the store index. Minimal first version: empty-state when no projects are approved yet.
+//! App store window: lists approved projects from the store index, reusing the mod store's chrome
+//! (title bar, close/min, accent, fonts, scroll, search). Minimal but functional: name, author,
+//! category, "Reviewed" badge, Open (author page) / Remove, and a "Report an issue" footer link.
 use super::*;
+use winrust_common::store;
 use winrust_common::t;
 use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP, WS_MINIMIZEBOX, WS_SYSMENU, WS_EX_APPWINDOW};
 
-const AW: i32 = 720;
-const AH: i32 = 520;
+const AW: i32 = 760;
+const AH: i32 = 560;
 const TITLE_H: i32 = 44;
+const SIDE: i32 = 24;
+const GRID_TOP: i32 = 150;
+const FOOT_H: i32 = 54;
+const CARD_H: i32 = 132;
+const GAP: i32 = 14;
+
+const WM_APPS_DATA: u32 = WM_APP + 21;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
+    Close,
+    Min,
+    Search,
+    Card(usize),
+    Button(usize),
+    Report,
+}
 
 #[derive(Default)]
-struct St {     hwnd: isize, _main: isize, scale: f32, fonts: Vec<isize> }
+struct St {
+    hwnd: isize,
+    scale: f32,
+    fonts: Vec<isize>,
+    list: Option<Option<Vec<store::IndexEntry>>>, // None: loading; Some(None): no connection
+    filter: String,
+    scroll: i32,
+    hover: Option<Hit>,
+    busy: bool,
+}
 thread_local!(static S: RefCell<St> = RefCell::new(St::default()));
 fn ss<R>(f: impl FnOnce(&mut St) -> R) -> R { S.with(|s| f(&mut s.borrow_mut())) }
 
-pub unsafe fn open(main: HWND) {
+pub unsafe fn open(_main: HWND) {
     let old = ss(|s| s.hwnd) as HWND;
     if !old.is_null() && IsWindow(old) != 0 { ShowWindow(old, SW_RESTORE); winrust_common::fg::force(old); return; }
     static CLASS: std::sync::Once = std::sync::Once::new();
@@ -39,10 +67,11 @@ pub unsafe fn open(main: HWND) {
         wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2, w, h,
         null_mut(), null_mut(), GetModuleHandleW(null()), null());
     if hw.is_null() { return; }
-    ss(|s| *s = St { hwnd: hw as isize, _main: main as isize, scale: sc, ..Default::default() });
+    ss(|s| *s = St { hwnd: hw as isize, scale: sc, ..Default::default() });
     restyle(hw);
     ShowWindow(hw, SW_SHOW);
     winrust_common::fg::force(hw);
+    load(hw);
 }
 
 unsafe fn restyle(h: HWND) {
@@ -56,7 +85,7 @@ unsafe fn restyle(h: HWND) {
     winrust_common::icons::apply(h, 1);
     let f = |px: i32, w: i32, face: &str| CreateFontW(-((px as f32 * scale).round() as i32), 0,0,0, w,0,0,0, DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0, wide(face).as_ptr()) as isize;
     let (face, _) = (ui_face(), winrust_common::style::icon_face());
-    let fonts = vec![f(14, 700, face)];
+    let fonts = vec![f(14, 700, face), f(15, 700, face), f(12, 400, face), f(11, 400, face), f(12, 600, face)];
     for old in ss(|s| std::mem::replace(&mut s.fonts, fonts)) { DeleteObject(old as _); }
 }
 
@@ -69,9 +98,154 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let top = (p.y as f32) < TITLE_H as f32 * ss(|s| s.scale);
             if top { HTCAPTION as isize } else { HTCLIENT as isize }
         }
+        WM_MOUSEMOVE => {
+            let hv = hit_at(pos().0, pos().1);
+            if ss(|s| std::mem::replace(&mut s.hover, hv)) != hv { InvalidateRect(h, null(), 0); }
+            0
+        }
+        WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT => {
+            let hand = ss(|s| s.hover).is_some_and(|x| !matches!(x, Hit::Card(_)));
+            SetCursor(LoadCursorW(null_mut(), if hand { IDC_HAND } else { IDC_ARROW }));
+            1
+        }
+        WM_LBUTTONUP => { click(h, hit_at(pos().0, pos().1)); 0 }
+        WM_MOUSEWHEEL => {
+            let n = shown().len();
+            let d = ((wp >> 16) & 0xffff) as i16 as i32;
+            ss(|s| s.scroll = (s.scroll - d * 60 / 120).clamp(0, max_scroll(n)));
+            InvalidateRect(h, null(), 0);
+            0
+        }
+        winrust_common::touch::WM_GESTURENOTIFY => { winrust_common::touch::allow_vertical_pan(h); DefWindowProcW(h, m, wp, lp) }
+        winrust_common::touch::WM_GESTURE => {
+            let dpi = (ss(|s| s.scale) * 96.0).round() as u32;
+            if let Some(dy) = winrust_common::touch::vertical_pan_logical(h, lp, dpi) {
+                if dy != 0 {
+                    let n = shown().len();
+                    ss(|s| s.scroll = s.scroll.saturating_add(dy).clamp(0, max_scroll(n)));
+                    InvalidateRect(h, null(), 0);
+                }
+                0
+            } else { DefWindowProcW(h, m, wp, lp) }
+        }
+        WM_CHAR => {
+            let c = wp as u32;
+            ss(|s| {
+                match c {
+                    27 if s.filter.is_empty() => { let _ = DestroyWindow(s.hwnd as HWND); }
+                    27 => s.filter.clear(),
+                    8 => { let _ = s.filter.pop(); }
+                    c if c >= 32 && s.filter.chars().count() < 40 => s.filter.extend(char::from_u32(c)),
+                    _ => {}
+                }
+                s.scroll = 0;
+            });
+            InvalidateRect(h, null(), 0);
+            0
+        }
+        WM_APPS_DATA => {
+            let l = *Box::from_raw(lp as *mut Option<Vec<store::IndexEntry>>);
+            ss(|s| s.list = Some(l));
+            InvalidateRect(h, null(), 0);
+            0
+        }
+        WM_ERASEBKGND => 1,
         WM_PAINT => { paint(h); 0 }
         WM_DESTROY => { for f in ss(|s| std::mem::take(&mut s.fonts)) { DeleteObject(f as _); } ss(|s| s.hwnd = 0); 0 }
         _ => DefWindowProcW(h, m, wp, lp),
+    }
+}
+
+fn shown() -> Vec<usize> {
+    ss(|s| {
+        let Some(Some(l)) = &s.list else { return vec![] };
+        let f = s.filter.trim().to_lowercase();
+        (0..l.len()).filter(|&i| {
+            let e = &l[i];
+            f.is_empty() || e.name.to_lowercase().contains(&f) || e.author.to_lowercase().contains(&f) || e.category.to_lowercase().contains(&f)
+        }).collect()
+    })
+}
+
+fn card_rect(k: usize, scroll: i32) -> (i32, i32, i32, i32) {
+    let cw = (AW - 2 * SIDE - GAP) / 2;
+    let (col, row) = ((k % 2) as i32, (k / 2) as i32);
+    let l = SIDE + col * (cw + GAP);
+    let t = GRID_TOP + row * (CARD_H + GAP) - scroll;
+    (l, t, l + cw, t + CARD_H)
+}
+
+fn max_scroll(n: usize) -> i32 {
+    let rows = n.div_ceil(2) as i32;
+    (rows * (CARD_H + GAP) - GAP + 8 - (AH - FOOT_H - GRID_TOP)).max(0)
+}
+
+fn button_rect(card: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let b = card;
+    (b.2 - 16 - 110, b.3 - 16 - 28, b.2 - 16, b.3 - 16)
+}
+
+fn hits() -> Vec<((i32, i32, i32, i32), Hit)> {
+    let mut v = vec![
+        ((AW - 92, 0, AW - 46, TITLE_H), Hit::Min),
+        ((AW - 46, 0, AW, TITLE_H), Hit::Close),
+        ((SIDE, 62, AW - SIDE, 102), Hit::Search),
+    ];
+    let scroll = ss(|s| s.scroll);
+    let rows = shown();
+    for k in 0..rows.len() {
+        let r = card_rect(k, scroll);
+        if r.3 < GRID_TOP || r.1 > AH - FOOT_H { continue; }
+        v.push((r, Hit::Card(k)));
+        v.push((button_rect(r), Hit::Button(k)));
+    }
+    v.push(((SIDE, AH - FOOT_H + 10, SIDE + 180, AH - 10), Hit::Report));
+    v
+}
+
+fn hit_at(x: i32, y: i32) -> Option<Hit> {
+    let s = ss(|s| s.scale);
+    let (x, y) = ((x as f32 / s) as i32, (y as f32 / s) as i32);
+    let in_grid = (GRID_TOP..AH - FOOT_H).contains(&y);
+    hits().into_iter().rev().find(|((l, t, r, b), h)| x >= *l && x < *r && y >= *t && y < *b && (in_grid || !matches!(h, Hit::Card(_) | Hit::Button(_)))).map(|(_, h)| h)
+}
+
+unsafe fn load(h: HWND) {
+    ss(|s| s.list = None);
+    InvalidateRect(h, null(), 0);
+    let hw = h as isize;
+    std::thread::spawn(move || {
+        let l = winrust_common::mods::store_apps_catalog();
+        unsafe { PostMessageW(hw as HWND, WM_APPS_DATA, 0, Box::into_raw(Box::new(l)) as isize) };
+    });
+}
+
+unsafe fn click(h: HWND, hit: Option<Hit>) {
+    match hit {
+        Some(Hit::Close) => { let _ = DestroyWindow(h); }
+        Some(Hit::Min) => { let _ = ShowWindow(h, SW_MINIMIZE); }
+        Some(Hit::Button(k)) => {
+            let idxs = shown();
+            let Some(&i) = idxs.get(k) else { return };
+            let Some(e) = ss(|s| s.list.as_ref().and_then(|l| l.as_ref()).and_then(|l| l.get(i).cloned())) else { return };
+            if ss(|s| s.busy) { return; }
+            if store::is_installed(&e.name) {
+                let _ = store::remove_project(&e.name);
+            } else {
+                ss(|s| s.busy = true);
+                let url = store::author_url(&e.author);
+                let _ = store::open_in_browser(&url);
+                ss(|s| s.busy = false);
+            }
+            InvalidateRect(h, null(), 0);
+        }
+        Some(Hit::Report) => {
+            let version = winrust_common::install::installed_version().unwrap_or_else(|| "unknown".to_string());
+            let body = store::issue_tool_body("Bug", "", &version, winrust_common::windows_build(), None);
+            let url = store::issue_url("HuhDept/WinRust", "Issue from WinRust app store", &body);
+            let _ = store::open_in_browser(&url);
+        }
+        _ => {}
     }
 }
 
@@ -85,15 +259,56 @@ unsafe fn paint(h: HWND) {
     let old = SelectObject(dc, bmp);
     let sc = ss(|s| s.scale);
     let p = |v: i32| (v as f32 * sc).round() as i32;
-    let (bg, txt, dim) = (c_bg(), c_text(), c_dim());
+    let (bg, txt, dim, acc) = (c_bg(), c_text(), c_dim(), c_accent());
     fill(dc, 0, 0, rc.right, rc.bottom, bg);
     fill(dc, 0, 0, rc.right, p(TITLE_H), HEAD);
-    draw_text(dc, "WinRust app store", p(24), p(12), txt, 14, 700, sc);
-    let n = winrust_common::mods::store_apps_catalog().map(|v| v.len()).unwrap_or(0);
-    let msg = if n == 0 { t!("Пока нет одобренных проектов", "No approved projects yet", ja: "承認済みプロジェクトはまだありません", pt: "Ainda não há projetos aprovados", zh: "暂无已批准的项目", tw: "尚無已核准的專案").to_string() }
+    let fonts = ss(|s| s.fonts.clone());
+    // title
+    draw_text(dc, "WinRust app store", p(24), p(12), txt, 14, 700, sc, &fonts);
+    // search box
+    let sb = (p(SIDE), p(62), p(AW - SIDE), p(102));
+    let br = CreateSolidBrush(rgb(c_menu_bg())); let rr = RECT { left: sb.0, top: sb.1, right: sb.2, bottom: sb.3 }; FillRect(dc, &rr, br); DeleteObject(br);
+    let filt = ss(|s| s.filter.clone());
+    let placeholder = if filt.is_empty() { t!("Поиск проектов", "Search projects", ja: "プロジェクト検索", pt: "Buscar projetos", zh: "搜索项目", tw: "搜尋專案").to_string() } else { filt };
+    let col = if ss(|s| s.filter.is_empty()) { dim } else { txt };
+    draw_text(dc, &placeholder, sb.0 + p(12), sb.1 + p(4), col, 12, 400, sc, &fonts);
+    // cards
+    let rows = shown();
+    let scroll = ss(|s| s.scroll);
+    for k in 0..rows.len() {
+        let r = card_rect(k, scroll);
+        if r.3 < GRID_TOP || r.1 > AH - FOOT_H { continue; }
+        let i = rows[k];
+        let e = match ss(|s| s.list.as_ref().and_then(|l| l.as_ref()).and_then(|l| l.get(i).cloned())) { Some(e) => e, None => continue };
+        // card bg
+        let cb = CreateSolidBrush(rgb(c_menu_bg())); let cr_ = RECT { left: p(r.0), top: p(r.1), right: p(r.2), bottom: p(r.3) }; FillRect(dc, &cr_, cb); DeleteObject(cb);
+        let tx = p(r.0) + p(12);
+        let ty = p(r.1) + p(10);
+        draw_text(dc, &e.name, tx, ty, txt, 13, 700, sc, &fonts);
+        draw_text(dc, &format!("by {}", e.author), tx, ty + p(20), dim, 11, 400, sc, &fonts);
+        draw_text(dc, &e.category, tx, ty + p(38), dim, 11, 400, sc, &fonts);
+        // Reviewed badge
+        let badge = t!("Проверено", "Reviewed", ja: "レビュー済み", pt: "Revisado", zh: "已审核", tw: "已審核");
+        draw_text(dc, badge, tx, ty + p(56), acc, 10, 700, sc, &fonts);
+        // button
+        let br = button_rect(r);
+        let installed = store::is_installed(&e.name);
+        let label = if installed { t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除", tw: "移除").to_string() } else { t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", tw: "開啟").to_string() };
+        let bb = CreateSolidBrush(rgb(if installed { (0x80,0x40,0x40) } else { acc })); let brr = RECT { left: p(br.0), top: p(br.1), right: p(br.2), bottom: p(br.3) }; FillRect(dc, &brr, bb); DeleteObject(bb);
+        let fg = if installed { txt } else { bg };
+        draw_text(dc, &label, p(br.0) + p(8), p(br.1) + p(4), fg, 11, 700, sc, &fonts);
+    }
+    // status line
+    let n = match &ss(|s| s.list.clone()) { Some(Some(v)) => v.len(), Some(None) => 0, None => 0 };
+    let loading = ss(|s| s.list.is_none());
+    let noconn = ss(|s| matches!(s.list, Some(None)));
+    let msg = if loading { t!("Загрузка…", "Loading…", ja: "読み込み中…", pt: "Carregando…", zh: "加载中…", tw: "載入中…").to_string() }
+             else if noconn { t!("Нет соединения", "No connection", ja: "接続なし", pt: "Sem conexão", zh: "无连接", tw: "無連線").to_string() }
+             else if n == 0 { t!("Пока нет одобренных проектов", "No approved projects yet", ja: "承認済みプロジェクトはまだありません", pt: "Ainda não há projetos aprovados", zh: "暂无已批准的项目", tw: "尚無已核准的專案").to_string() }
              else { format!("{n} approved projects") };
-    draw_text(dc, &msg, p(24), p(80), dim, 12, 400, sc);
-    draw_text(dc, "Themes and wallpapers apply from their project page.", p(24), p(110), dim, 11, 400, sc);
+    draw_text(dc, &msg, p(SIDE), p(AH - FOOT_H - 24), dim, 11, 400, sc, &fonts);
+    // footer report link
+    draw_text(dc, "Report an issue", p(SIDE), p(AH - FOOT_H + 12), acc, 11, 600, sc, &fonts);
     BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(bmp);
@@ -101,7 +316,7 @@ unsafe fn paint(h: HWND) {
     EndPaint(h, &ps);
 }
 
-fn draw_text(dc: HDC, s: &str, x: i32, y: i32, fg: Rgb, size: i32, weight: i32, sc: f32) {
+fn draw_text(dc: HDC, s: &str, x: i32, y: i32, fg: Rgb, size: i32, weight: i32, sc: f32, _fonts: &[isize]) {
     unsafe {
         let f = CreateFontW(-((size as f32 * sc).round() as i32), 0,0,0, weight,0,0,0, DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0, wide(winrust_common::style::sans_face()).as_ptr());
         let of = SelectObject(dc, f);
