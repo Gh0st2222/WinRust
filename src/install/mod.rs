@@ -38,7 +38,7 @@ pub(crate) fn soft(what: &str, r: Result<(), String>) {
 }
 
 pub(crate) fn program_data() -> PathBuf {
-    PathBuf::from(env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into()))
+    PathBuf::from(winrust_common::launch::program_data_dir())
 }
 
 /// Start Menu shortcut: search and the bar's Start panel list Start Menu shortcuts only.
@@ -118,7 +118,7 @@ pub(crate) fn with_payload<T>(need: &[&str], f: impl FnOnce(&Path) -> Result<T, 
 }
 
 pub(crate) fn program_files() -> PathBuf {
-    PathBuf::from(env::var("ProgramFiles").unwrap_or(r"C:\Program Files".into()))
+    PathBuf::from(winrust_common::launch::program_files_dir())
 }
 
 // shortcut: Windows makes at most one restore point per 24 h and it needs System Protection on; failures are ignored.

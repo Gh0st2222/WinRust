@@ -84,11 +84,24 @@ fn system32_dir() -> String {
     String::from_utf16_lossy(&buf[..n])
 }
 
-fn program_files_dir() -> String {
+pub fn program_files_dir() -> String {
     use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath}};
     let mut p: *mut u16 = std::ptr::null_mut();
     if unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut p) } != 0 || p.is_null() {
         return r"C:\Program Files".into();
+    }
+    let n = unsafe { (0..).take_while(|&i| *p.add(i) != 0).count() };
+    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+    unsafe { CoTaskMemFree(p as *mut _) };
+    s
+}
+
+/// `%ProgramData%` as Windows reports it, not as the launcher environment says.
+pub fn program_data_dir() -> String {
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath}};
+    let mut p: *mut u16 = std::ptr::null_mut();
+    if unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut p) } != 0 || p.is_null() {
+        return r"C:\ProgramData".into();
     }
     let n = unsafe { (0..).take_while(|&i| *p.add(i) != 0).count() };
     let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
@@ -452,6 +465,8 @@ mod tests {
         // the real folders come from Windows: the tools are found where it says
         assert!(std::path::Path::new(&system_program("reg")).is_file(), "{}", system_program("reg"));
         assert!(std::path::Path::new(&system_program("explorer.exe")).is_file());
+        assert!(std::path::Path::new(&super::program_files_dir()).is_dir(), "{}", super::program_files_dir());
+        assert!(std::path::Path::new(&super::program_data_dir()).is_dir(), "{}", super::program_data_dir());
     }
 
     #[test]
