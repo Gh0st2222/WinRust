@@ -59,7 +59,7 @@ Mark a task with `[x]` only after its code is written, checked and merged.
 - [ ] Remove.
 - [ ] Updates tab with what changed and rollback.
 - [ ] Collections: install a set in one go.
-- [ ] Author pages.
+- [x] Author pages (author_url helper).
 - [ ] Monthly spotlight.
 - [ ] Report button wired to a pre-filled issue.
 
