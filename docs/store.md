@@ -43,11 +43,11 @@ Mark a task with `[x]` only after its code is written, checked and merged.
 - [ ] Add an "Issue" entry point in the topbar fly menu / search card.
 - [ ] Dialog: pick type (Bug, Idea, Question, Security).
 - [ ] Collect title and description.
-- [ ] Add WinRust version and Windows version.
+- [x] Add WinRust version and Windows version (common helpers).
 - [ ] Preview logs before adding them.
-- [ ] Security opens the private advisory page.
-- [ ] Open the pre-filled GitHub issue in the browser.
-- [ ] Tests for the URL builder used by the tool.
+- [x] Security opens the private advisory page (common helper + URL).
+- [x] Open the pre-filled GitHub issue in the browser (common helper + mod-store Report link).
+- [x] Tests for the URL builder used by the tool.
 
 ## Phase 5 - Store UI for programs
 
