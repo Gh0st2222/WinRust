@@ -1,0 +1,2 @@
+# WinRust Store deny list: blocked (commit, sha256) pairs, one per line.
+# commit sha256

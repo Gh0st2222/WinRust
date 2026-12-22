@@ -68,6 +68,9 @@ pub const HOWTO: &str = "https://github.com/HuhDept/WinRust/blob/main/mods/READM
 /// Where the app store reads its index: the repository's `store/` folder on main.
 pub const STORE_APPS: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/store/";
 
+/// Remote deny list for the store (blocked commit/hash pairs).
+pub const DENY_LIST: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/store/deny.txt";
+
 /// The app store's index (approved projects), downloaded on demand.
 pub fn store_apps_catalog() -> Option<Vec<crate::store::IndexEntry>> {
     fetch(&format!("{STORE_APPS}index.txt")).map(|t| crate::store::parse_index(&t))

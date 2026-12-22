@@ -293,6 +293,14 @@ pub fn parse_deny_list(text: &str) -> Vec<Blocked> {
     out
 }
 
+/// Fetch a deny list from a URL and parse it. Returns an empty list on failure (network or parse).
+pub fn fetch_deny_list(url: &str) -> Vec<Blocked> {
+    match crate::mods::fetch(url) {
+        Some(text) => parse_deny_list(&text),
+        None => Vec::new(),
+    }
+}
+
 /// True when the given commit/hash is on the deny list.
 pub fn is_blocked(list: &[Blocked], commit: &str, sha256: &str) -> bool {
     list.iter()
@@ -326,6 +334,11 @@ pub fn url_encode(s: &str) -> String {
         }
     }
     out
+}
+
+/// URL of a GitHub Discussion for likes/comments on a project.
+pub fn discussion_url(repo: &str, number: u32) -> String {
+    format!("https://github.com/{repo}/discussions/{number}")
 }
 
 /// Open a URL in the default browser. Returns true on success.

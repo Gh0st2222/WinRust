@@ -388,6 +388,10 @@ It keeps the WinRust taskbar and tools while Windows owns desktop icons and menu
 3. `src/install/<name>.rs` with an install/uninstall pair (and a `mod` line in `src/install/mod.rs`). Save the original values before changing anything, so uninstall can put them back.
 4. An entry in `PLUGINS` (`src/main.rs`). The window, its height and the command line pick it up on their own.
 
+## WinRust Store
+
+WinRust keeps no project data: each project ships its own `winrust.toml`, media and downloads, and WinRust keeps only an index of approved projects and file hashes. Approvals are pinned to a commit plus a SHA-256 hash (including images). Install happens per user, never as admin. See `docs/store.md` for the full spec and `docs/examples/winrust.toml` for a sample manifest.
+
 ## License
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option.
