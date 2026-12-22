@@ -1,7 +1,7 @@
 //! Code shared by the WinRust programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
 //! Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 //!
-//! The language of %ProgramData%\WinRust\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
+//! The language of %ProgramData%\WinRust\lang.txt ("en", "ru", "ja", "pt", "zh", ..., "uk", written by the language list in the
 //! installer and in rust-settings); until one is picked, the Windows display language (English if untranslated).
 //! Every program follows a switch live: the file is read again at most once a second, and the switch broadcasts the
 //! "style changed" message (`style::msg()`, which makes windows repaint and re-read it at once).
@@ -128,6 +128,7 @@ pub enum Lang {
     Tr,
     ZhTw,
     Ko,
+    Uk,
 }
 
 impl Lang {
@@ -146,6 +147,7 @@ impl Lang {
             Lang::De => "Deutsch",
             Lang::Es => "Español",
             Lang::Ko => "한국어",
+            Lang::Uk => "Українська",
         }
     }
     /// The language after this one: the switch button goes round them.
@@ -162,13 +164,14 @@ impl Lang {
             Lang::Fr => Lang::Tr,
             Lang::Tr => Lang::ZhTw,
             Lang::ZhTw => Lang::Ko,
-            Lang::Ko => Lang::En,
+            Lang::Ko => Lang::Uk,
+            Lang::Uk => Lang::En,
         }
     }
     fn code(self) -> &'static str {
-        ["en", "ru", "ja", "pt", "zh", "cs", "es", "de", "fr", "tr", "zh-TW", "ko"][self as usize]
+        ["en", "ru", "ja", "pt", "zh", "cs", "es", "de", "fr", "tr", "zh-TW", "ko", "uk"][self as usize]
     }
-    /// The language of a code or a lang.txt line (`en`, `ru`, `ja`, `pt`, `zh`; `zh-CN` and `zh_CN` work too).
+    /// The language of a code or a lang.txt line (`en`, `ru`, `ja`, `pt`, `zh`, `uk`; `zh-CN` and `zh_CN` work too).
     pub fn parse(s: &str) -> Lang {
         let s = s.strip_prefix('\u{feff}').unwrap_or(s).trim().to_ascii_lowercase().replace('_', "-");
         if ["zh-tw", "zh-hk", "zh-mo", "zh-hant"].iter().any(|p| s.starts_with(p)) {
@@ -185,6 +188,7 @@ impl Lang {
             Some("de") => Lang::De,
             Some("es") => Lang::Es,
             Some("ko") => Lang::Ko,
+            Some("uk") => Lang::Uk,
             _ => Lang::En,
         }
     }
@@ -221,6 +225,7 @@ pub fn lang() -> Lang {
         9 => Lang::Tr,
         10 => Lang::ZhTw,
         11 => Lang::Ko,
+        12 => Lang::Uk,
         _ => {
             let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(system_lang, |s| Lang::parse(&s));
             LANG.store(l as u8, Relaxed);
@@ -250,6 +255,7 @@ fn lang_of_langid(id: u16) -> Lang {
         0x07 => Lang::De,
         0x0A => Lang::Es,
         0x12 => Lang::Ko,
+        0x22 => Lang::Uk,
         _ => Lang::En,
     }
 }
@@ -278,6 +284,7 @@ fn langid_maps_to_ui_language() {
     assert_eq!(lang_of_langid(0x0404), Lang::ZhTw); // zh-TW
     assert_eq!(lang_of_langid(0x0C04), Lang::ZhTw); // zh-HK
     assert_eq!(lang_of_langid(0x0412), Lang::Ko); // ko-KR
+    assert_eq!(lang_of_langid(0x0422), Lang::Uk); // uk-UA
 }
 
 fn now_ms() -> u64 {
@@ -406,6 +413,7 @@ macro_rules! __lang {
     (fr) => { $crate::Lang::Fr };
     (de) => { $crate::Lang::De };
     (es) => { $crate::Lang::Es };
+    (uk) => { $crate::Lang::Uk };
 }
 
 #[cfg(test)]
@@ -414,8 +422,8 @@ mod tests {
     fn tests_run_in_russian() {
         assert_eq!(t!("да", "yes"), "да");
         assert_eq!(tf!("{} шт", "{} pcs", 3), "3 шт");
-        assert_eq!(t!("да", "yes", ja: "はい", pt: "sim", zh: "是"), "да");
-        assert_eq!(tf!("{} шт", "{} pcs", ja: "{} 個", pt: "{} un.", zh: "{} 个", 3), "3 шт");
+        assert_eq!(t!("да", "yes", ja: "はい", pt: "sim", zh: "是", uk: "так"), "да");
+        assert_eq!(tf!("{} шт", "{} pcs", ja: "{} 個", pt: "{} un.", zh: "{} 个", uk: "{} шт", 3), "3 шт");
     }
 
     #[test]
@@ -431,7 +439,10 @@ mod tests {
         assert_eq!(Lang::Fr.next(), Lang::Tr);
         assert_eq!(Lang::Tr.next(), Lang::ZhTw);
         assert_eq!(Lang::ZhTw.next(), Lang::Ko);
-        assert_eq!(Lang::Ko.next(), Lang::En);
+        assert_eq!(Lang::Ko.next(), Lang::Uk);
+        assert_eq!(Lang::Uk.next(), Lang::En);
+        assert_eq!(Lang::parse("uk-UA"), Lang::Uk);
+        assert_eq!(Lang::parse("uk"), Lang::Uk);
         assert_eq!(Lang::parse("ko-KR"), Lang::Ko);
         assert_eq!(Lang::parse("zh-TW"), Lang::ZhTw);
         assert_eq!(Lang::parse("tr"), Lang::Tr);

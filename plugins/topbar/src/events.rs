@@ -124,7 +124,7 @@ pub(super) unsafe fn view_sig() -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     crate::devbat::list().hash(&mut h);
     BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, &b.title, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
-    (uncombine(), GetForegroundWindow() as usize, BAT.get(), CHARGING.load(Relaxed), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
+    (uncombine(), GetForegroundWindow() as usize, BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize, p.file_manager).hash(&mut h)));
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     h.finish()

@@ -15,7 +15,10 @@ pub enum When {
     /// Only when something runs it (rtaskmgr re-launching itself elevated): parallel instances allowed.
     OnDemand,
     /// 5 minutes after boot and daily around noon, only with a network (the SYSTEM auto-updater).
+    #[allow(dead_code)]
     BootAndDaily,
+    /// Starts silently at boot as SYSTEM and manages its own network-aware hourly loop (no tray icon).
+    BootWatch,
 }
 
 /// Who it runs as: a user's SID with their interactive token, or None for SYSTEM.
@@ -41,6 +44,7 @@ impl Task<'_> {
             (When::Logon, None) => "<LogonTrigger/>".into(),
             (When::OnDemand, _) => String::new(),
             (When::BootAndDaily, _) => "<BootTrigger><Delay>PT5M</Delay></BootTrigger><CalendarTrigger><StartBoundary>2000-01-01T12:00:00</StartBoundary><RandomDelay>PT4H</RandomDelay><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>".into(),
+            (When::BootWatch, _) => "<BootTrigger><Delay>PT30S</Delay></BootTrigger>".into(),
         };
         let principal = match &user {
             Some(u) => format!("<UserId>{u}</UserId><LogonType>InteractiveToken</LogonType>"),
@@ -52,6 +56,7 @@ impl Task<'_> {
             When::OnDemand => ("Parallel", "PT0S", ""),
             When::Logon => ("IgnoreNew", "PT0S", ""),
             When::BootAndDaily => ("IgnoreNew", "PT30M", "<StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>"),
+            When::BootWatch => ("IgnoreNew", "PT0S", "<StartWhenAvailable>true</StartWhenAvailable>"),
         };
         let args = if self.args.is_empty() { String::new() } else { format!("<Arguments>{}</Arguments>", esc(self.args)) };
         format!(
@@ -85,6 +90,25 @@ pub fn run(name: &str) -> Result<(), String> {
     unsafe { root()?.GetTask(&BSTR::from(name)).and_then(|t| t.Run(&VARIANT::default())) }.map(|_| ()).map_err(|e| format!("task {name}: {e}"))
 }
 
+/// Starts every enabled root-folder task whose name starts with `prefix`. Returns how many started.
+pub fn run_prefix(prefix: &str) -> usize {
+    let Ok(folder) = root() else { return 0 };
+    let Ok(tasks) = (unsafe { folder.GetTasks(0) }) else { return 0 };
+    let count = unsafe { tasks.Count() }.unwrap_or(0);
+    let mut started = 0;
+    for i in 1..=count {
+        let Ok(t) = (unsafe { tasks.get_Item(&VARIANT::from(i)) }) else { continue };
+        let Ok(name) = (unsafe { t.Name() }) else { continue };
+        if !name.to_string().starts_with(prefix) {
+            continue;
+        }
+        if unsafe { t.Enabled() }.ok() == Some(VARIANT_TRUE) && unsafe { t.Run(&VARIANT::default()) }.is_ok() {
+            started += 1;
+        }
+    }
+    started
+}
+
 /// Removes a task; a missing one is not an error worth reporting (callers ignore the result).
 pub fn delete(name: &str) -> Result<(), String> {
     unsafe { root()?.DeleteTask(&BSTR::from(name), 0) }.map_err(|e| format!("task {name}: {e}"))
@@ -112,5 +136,8 @@ mod tests {
         assert!(u.contains("<RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>") && !u.contains("<Arguments>"));
         let d = Task { name: "d", exe: Path::new(r"C:\d.exe"), args: "", user: Some("S-1-5-21-1"), highest: true, when: When::OnDemand }.xml();
         assert!(d.contains("<Triggers></Triggers>") && d.contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>"));
+        let w = Task { name: "w", exe: Path::new(r"C:\w.exe"), args: "autoupdate watch", user: None, highest: true, when: When::BootWatch }.xml();
+        assert!(w.contains("<BootTrigger><Delay>PT30S</Delay></BootTrigger>"));
+        assert!(w.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>") && !w.contains("RunOnlyIfNetworkAvailable"));
     }
 }

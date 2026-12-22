@@ -4,18 +4,22 @@ use std::{cell::RefCell, ffi::c_void, os::windows::ffi::OsStrExt, path::{Path, P
 use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
 #[derive(Clone, Copy)]
-pub enum Op { Copy, Move, Delete, Erase } // Delete: into the bin. Erase: for good, the shell asks first
+pub enum Op { Copy, Move, Erase } // Erase: for good, the shell asks first
 
 /// The three outcomes a Shell file operation can have. Cancelling one of its confirmation boxes can still
 /// return S_OK from PerformOperations; GetAnyOperationsAborted is the authoritative cancellation flag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome { Done, Cancelled, Failed(String) }
 
+fn failed(e: Error) -> Outcome {
+    if matches!(e.code(), COPYENGINE_E_USER_CANCELLED | COPYENGINE_E_CANCELLED | E_ABORT)
+        || e.code() == ERROR_CANCELLED.to_hresult() { Outcome::Cancelled }
+    else { Outcome::Failed(e.message()) }
+}
+
 unsafe fn finish(fo: &IFileOperation, r: Result<()>) -> Outcome {
     match r {
-        Err(e) if matches!(e.code(), COPYENGINE_E_USER_CANCELLED | COPYENGINE_E_CANCELLED | E_ABORT)
-            || e.code() == ERROR_CANCELLED.to_hresult() => Outcome::Cancelled,
-        Err(e) => Outcome::Failed(e.message()),
+        Err(e) => failed(e),
         Ok(()) => match unsafe { fo.GetAnyOperationsAborted() } {
             Ok(aborted) if aborted.as_bool() => Outcome::Cancelled,
             Ok(_) => Outcome::Done,
@@ -33,62 +37,58 @@ pub struct DeleteResult {
     pub outcome: Outcome,
     pub new_paths: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
+    pub locked: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct Deleted {
+    new_paths: Vec<PathBuf>,
+    deleted: Vec<PathBuf>,
+    failure: Option<(HRESULT, Option<PathBuf>)>,
 }
 
 #[implement(IFileOperationProgressSink)]
 struct DeleteSink {
-    new_items: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
-    deleted: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, // set by the dialog's Cancel button
-    pause: std::sync::Arc<std::sync::atomic::AtomicBool>, // set by the dialog's Pause button
-    files: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    items: std::sync::Arc<std::sync::Mutex<Deleted>>,
+    job: std::sync::Arc<super::jobs::Progress>,
 }
 
-/// A sink callback that returns an error stops the shell operation: E_ABORT when Cancel was pressed; while Pause is
-/// on the callback blocks, which holds the shell operation where it is.
-fn wait_abort(cancel: &std::sync::atomic::AtomicBool, pause: &std::sync::atomic::AtomicBool) -> Result<()> {
-    loop {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(Error::from_hresult(E_ABORT));
-        }
-        if !pause.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(40));
+impl DeleteSink {
+    fn wait(&self) -> Result<()> {
+        if !self.job.wait() { return Err(E_ABORT.into()); }
+        Ok(())
     }
 }
 
 impl IFileOperationProgressSink_Impl for DeleteSink_Impl {
     fn StartOperations(&self) -> Result<()> { Ok(()) }
-    fn FinishOperations(&self, _: HRESULT) -> Result<()> { Ok(()) }
+    fn FinishOperations(&self, hr: HRESULT) -> Result<()> {
+        if hr.is_err() { self.items.lock().unwrap().failure.get_or_insert((hr, None)); }
+        Ok(())
+    }
     fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
     fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
     fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-    fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> { wait_abort(&self.cancel, &self.pause) }
+    fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> { self.wait() }
     fn PostDeleteItem(&self, _: u32, psiitem: Ref<IShellItem>, hrdelete: HRESULT, psinewlycreated: Ref<IShellItem>) -> Result<()> {
-        if hrdelete.is_ok() {
-            if let Ok(it) = psiitem.ok() {
-                if let Some(p) = unsafe { name_of(it, SIGDN_DESKTOPABSOLUTEPARSING) } {
-                    self.deleted.lock().unwrap().push(PathBuf::from(p));
-                    self.files.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-            if let Ok(it) = psinewlycreated.ok() {
-                if let Some(p) = unsafe { name_of(it, SIGDN_DESKTOPABSOLUTEPARSING) } { self.new_items.lock().unwrap().push(PathBuf::from(p)); }
-            }
+        let path = |it: &IShellItem| unsafe { name_of(it, SIGDN_DESKTOPABSOLUTEPARSING).map(PathBuf::from) };
+        let source = psiitem.ok().ok().and_then(path);
+        if hrdelete.is_err() {
+            self.items.lock().unwrap().failure.get_or_insert((hrdelete, source));
+        } else if hrdelete != COPYENGINE_S_USER_IGNORED {
+            let created = psinewlycreated.ok().ok().and_then(path);
+            let mut items = self.items.lock().unwrap();
+            items.deleted.extend(source);
+            items.new_paths.extend(created);
         }
-        wait_abort(&self.cancel, &self.pause)
+        self.wait()
     }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-    fn UpdateProgress(&self, _total: u32, _done: u32) -> Result<()> {
-        // The shell counts copy units here (two per recycled item), not items; the item count comes from
-        // PostDeleteItem. Keep only the pause/cancel responsiveness.
-        wait_abort(&self.cancel, &self.pause)
-    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> { self.wait() }
     fn ResetTimer(&self) -> Result<()> { Ok(()) }
     fn PauseTimer(&self) -> Result<()> { Ok(()) }
     fn ResumeTimer(&self) -> Result<()> { Ok(()) }
@@ -270,7 +270,7 @@ fn drop_onto_folder(h: HWND, data: &IDataObject, dest: &IShellItem) -> Result<()
     }
 }
 
-/// Copy / move into `to`, or recycle. Must not be called while ST is borrowed (the shell pumps messages).
+/// Copy / move into `to`, or erase. Must not be called while ST is borrowed (the shell pumps messages).
 /// A name that is taken in `to` gets Explorer's own box (replace, skip, decide for each); a copy into the folder it came
 /// from still becomes "name - Copy". Renaming every clash on the quiet doubled folders and left the old file under the
 /// name people open (#433).
@@ -280,11 +280,10 @@ pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Outcome
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
             fo.SetOperationFlags(match op {
-                Op::Delete => FOF_ALLOWUNDO,
                 Op::Erase => FILEOPERATION_FLAGS(0), // no undo and no FOF_NOCONFIRMATION: Windows' "delete permanently?" box
                 _ => FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR,
             })?;
-            let dest = if matches!(op, Op::Delete | Op::Erase) { None } else { Some(item(to)?) };
+            let dest = if matches!(op, Op::Erase) { None } else { Some(item(to)?) };
             for p in from {
                 let it = item(p)?;
                 match (op, &dest) {
@@ -345,27 +344,34 @@ pub fn copy_as(h: *mut c_void, from: &Path, to: &Path) -> Outcome {
 
 /// Delete to the Recycle Bin with a progress sink, so the undo record knows exactly which items succeeded and
 /// where the shell put them without scanning every drive twice.
-pub fn delete_recycle(h: *mut c_void, from: &[PathBuf], cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, pause: std::sync::Arc<std::sync::atomic::AtomicBool>, files: std::sync::Arc<std::sync::atomic::AtomicU64>) -> DeleteResult {
-    let new_items = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let deleted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+pub fn delete_recycle(h: *mut c_void, from: &PathBuf, job: std::sync::Arc<super::jobs::Progress>) -> DeleteResult {
+    let items = std::sync::Arc::new(std::sync::Mutex::new(Deleted::default()));
     unsafe {
-        let run = || -> Result<Outcome> {
+        let run = || -> Result<IFileOperation> {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
-            fo.SetOperationFlags(FOF_ALLOWUNDO)?;
-            for p in from {
-                fo.DeleteItem(&item(p)?, None)?;
-            }
-            let sink: IFileOperationProgressSink = DeleteSink { new_items: new_items.clone(), deleted: deleted.clone(), cancel, pause, files }.into();
+            // The job owns errors and progress, but never approves elevation or permanent deletion.
+            fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_SILENT | FOF_NOERRORUI | FOFX_EARLYFAILURE | FOFX_SHOWELEVATIONPROMPT)?;
+            fo.DeleteItem(&item(from)?, None)?;
+            let sink: IFileOperationProgressSink = DeleteSink { items: items.clone(), job }.into();
             let cookie = fo.Advise(&sink)?;
-            let outcome = perform(fo.clone());
+            let result = fo.PerformOperations();
             let _ = fo.Unadvise(cookie);
-            Ok(outcome)
+            result?;
+            Ok(fo)
         };
-        let outcome = run().unwrap_or_else(|e| Outcome::Failed(e.message()));
-        let new_paths = std::mem::take(&mut *new_items.lock().unwrap());
-        let deleted = std::mem::take(&mut *deleted.lock().unwrap());
-        DeleteResult { outcome, new_paths, deleted }
+        let result = run();
+        let Deleted { deleted, new_paths, failure } = std::mem::take(&mut *items.lock().unwrap());
+        // PerformOperations may return S_OK despite a failing PostDeleteItem.
+        let (outcome, locked) = match (failure, result) {
+            (Some((hr, path)), _) if super::in_use::locked(hr.0) =>
+                (failed(Error::from_hresult(hr)), Some(path.unwrap_or_else(|| from.clone()))),
+            (_, Err(e)) if super::in_use::locked(e.code().0) => (failed(e), Some(from.clone())),
+            (Some((hr, _)), _) => (failed(Error::from_hresult(hr)), None),
+            (_, Err(e)) => (failed(e), None),
+            (_, Ok(fo)) => (finish(&fo, Ok(())), None),
+        };
+        DeleteResult { outcome, new_paths, deleted, locked }
     }
 }
 
@@ -397,7 +403,7 @@ pub fn start_thumbs(main: isize) {
         std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             loop {
-                let Ask { era, row, path, make } = THUMBS.next(|| super::GEN.load(std::sync::atomic::Ordering::Relaxed));
+                let Ask { era, row, path, make } = THUMBS.next(|| super::wm::LISTING.current());
                 let t = super::thumb();
                 let Some(bmp) = picture(&path, t, make) else {
                     // not in Windows' cache: its turn comes after those on screen that are
@@ -407,8 +413,9 @@ pub fn start_thumbs(main: isize) {
                 let padded = pad(bmp.0, t);
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
                 if padded.is_null() { continue; }
-                let b = Box::new((era, row, padded as isize));
-                let _ = PostMessageW(Some(HWND(main as *mut c_void)), super::WM_THUMB, WPARAM(Box::into_raw(b) as usize), LPARAM(0));
+                if let Err((_, _, bmp)) = super::wm::THUMB.post(main, (era, row, padded as isize)) {
+                    windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp as _);
+                }
             }
         });
     }
@@ -581,7 +588,13 @@ fn selection_ui<T: Interface>(h: HWND, paths: &[PathBuf], desktop: bool) -> Resu
         for p in paths {
             abs.0.push(SHGetIDListFromObject(&item(p)?)?);
         }
-        if desktop && paths.windows(2).any(|p| p[0].parent() != p[1].parent()) {
+        let mixed = || paths.windows(2).any(|p| p[0].parent() != p[1].parent());
+        if !desktop && T::IID == IDataObject::IID && mixed() && paths.iter().all(|p| p.is_absolute()) {
+            // An empty desktop PIDL lets CIDLData take absolute IDs from different search-result folders.
+            let ids: Vec<_> = abs.0.iter().map(|p| p.cast_const()).collect();
+            return CIDLData_CreateFromIDArray(&ITEMIDLIST::default(), Some(&ids))?.cast();
+        }
+        if desktop && mixed() {
             // User and Public Desktop files have different filesystem parents. Binding a Public Desktop
             // child ID to the first item's folder can target another file with the same name.
             // Parse each path through the Desktop folder so its PIDL is a real Desktop child on every Windows
@@ -1039,8 +1052,11 @@ fn mixed_desktop_selection_keeps_same_named_files_distinct() {
         // the shell answers with long names, TEMP may be a short one (RUNNER~1 on CI)
         let real = |v: &[PathBuf]| { let mut v: Vec<PathBuf> = v.iter().map(|p| fs::canonicalize(p).unwrap()).collect(); v.sort(); v };
         let (got, want) = (real(&selected), real(&paths));
+        let search: IDataObject = selection_ui(HWND::default(), &paths, false).unwrap();
+        let search = real(&hdrop_paths(&search).unwrap());
         fs::remove_dir_all(root).unwrap();
         assert_eq!(got, want);
+        assert_eq!(search, want);
         loaded.ok().unwrap();
         assert!(menu_items > 0);
     }
@@ -1121,20 +1137,16 @@ mod menu_hang_tests {
     }
 }
 
-/// Starts an OLE drag of `paths` with an Explorer-style translucent drag ghost (blocks until dropped).
-pub fn drag(h: *mut c_void, list: *mut c_void, paths: &[PathBuf], drag_bmp: Option<(*mut c_void, i32, i32)>) -> Result<()> {
+/// Starts an OLE drag of `paths`. A non-null `list` supplies the shell's default drag image; desktop icon drags
+/// pass null and draw their own live, snapped target preview.
+pub fn drag(h: *mut c_void, list: *mut c_void, paths: &[PathBuf]) -> Result<()> {
     unsafe {
         let hwnd = HWND(h);
         let data: IDataObject = ui(hwnd, paths)?;
-        if let Ok(helper) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) {
-            if let Some((hbmp, bw, bh)) = drag_bmp.filter(|(b, w, h)| !b.is_null() && *w > 0 && *h > 0) {
-                let shdi = SHDRAGIMAGE { sizeDragImage: SIZE { cx: bw, cy: bh }, ptOffset: POINT { x: bw / 2, y: bh / 2 }, hbmpDragImage: windows::Win32::Graphics::Gdi::HBITMAP(hbmp), crColorKey: COLORREF(0x00FF_00FF) };
-                if helper.InitializeFromBitmap(&shdi, &data).is_err() { let _ = windows::Win32::Graphics::Gdi::DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(hbmp)); }
-            } else if !list.is_null() {
+        if !list.is_null() {
+            if let Ok(helper) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) {
                 let _ = helper.InitializeFromWindow(Some(HWND(list)), None, &data);
             }
-        } else if let Some((hbmp, ..)) = drag_bmp.filter(|(b, ..)| !b.is_null()) {
-            let _ = windows::Win32::Graphics::Gdi::DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(hbmp));
         }
         SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)?;
         Ok(())
@@ -1319,6 +1331,9 @@ impl IDropTarget_Impl for DropT_Impl {
         Ok(())
     }
     fn DragOver(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        if super::desk::dragging() && self.own == super::ST.with_borrow(|st| st.list as isize) {
+            super::desk::drag_update_preview_at((pt.x, pt.y));
+        }
         unsafe {
             self.offer(k, pt, e);
             if let Some(h) = &self.helper { let p = POINT { x: pt.x, y: pt.y }; let _ = h.DragOver(&p, *e); }
@@ -1327,6 +1342,10 @@ impl IDropTarget_Impl for DropT_Impl {
     }
     fn DragLeave(&self) -> Result<()> {
         self.unlight();
+        if super::desk::dragging() {
+            let list = super::ST.with_borrow(|st| st.list);
+            if self.own == list as isize { super::desk::hide_preview_ghost(list); }
+        }
         if let Some(h) = &self.helper { unsafe { let _ = h.DragLeave(); } }
         Ok(())
     }
@@ -1499,7 +1518,7 @@ impl TabDrop {
             Some((j, since)) if j == i => {
                 if i != active && since.elapsed().as_millis() > 700 {
                     // the tab opens under the pointer, like a browser's
-                    unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::ui::WM_UI, WPARAM(1), LPARAM(i as isize)); }
+                    unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::wm::WM_UI, WPARAM(1), LPARAM(i as isize)); }
                     OVER.set(None);
                 }
             }

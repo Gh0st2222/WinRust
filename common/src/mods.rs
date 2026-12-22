@@ -128,7 +128,7 @@ pub fn local_in(folder: &std::path::Path, known: &[Entry]) -> Vec<Entry> {
     let mut v: Vec<Entry> = std::fs::read_dir(folder).into_iter().flatten().flatten()
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|f| safe_file(f) && !known.iter().any(|k| k.file.eq_ignore_ascii_case(f)))
-        .map(|f| Entry { name: f.rsplit_once('.').map_or(f.clone(), |(n, _)| n.to_string()), desc: crate::t!("Локальный мод", "Local mod", tw: "本機模組").to_string(), author: String::new(), file: f })
+        .map(|f| Entry { name: f.rsplit_once('.').map_or(f.clone(), |(n, _)| n.to_string()), desc: crate::t!("Локальный мод", "Local mod", tw: "本機模組", zh: "本地模组", uk: "Локальний мод").to_string(), author: String::new(), file: f })
         .collect();
     v.sort_by(|a, b| a.file.cmp(&b.file));
     v

@@ -14,15 +14,31 @@ thread_local! {
     pub(super) static TRAY_MENU_OWNER: Cell<u32> = const { Cell::new(0) };
     static TRAY_MENU_UNTIL: Cell<u64> = const { Cell::new(0) }; // after a right click: whoever comes to the front until then shows the menu
     pub(super) static TF_ANIM: Cell<(u64, i32, i32)> = const { Cell::new((0, 0, 0)) }; // tray flyout: when it opened, its final x, y
+    static FLY_PRESS: Cell<Option<FlyPress>> = const { Cell::new(None) };
     static FLY_SCALE: Cell<f32> = const { Cell::new(1.0) };
     pub(super) static FHOT: Cell<i32> = const { Cell::new(-1) };
 }
 
+#[derive(Clone, Copy)]
+struct FlyPress { owner: (HWND, u32, [u8; 16]), origin: LPARAM, dragged: bool }
+
+impl FlyPress {
+    fn moved(self, lp: LPARAM) -> bool {
+        let xy = |v: LPARAM| (v as i16 as i32, (v >> 16) as i16 as i32);
+        let ((x, y), (x0, y0)) = (xy(lp), xy(self.origin));
+        self.dragged || (x - x0).abs().max((y - y0).abs()) >= fly_px(4)
+    }
+}
+
+unsafe fn cancel_fly_press(hwnd: HWND) {
+    if FLY_PRESS.take().is_some() && GetCapture() == hwnd { ReleaseCapture(); }
+}
+
 pub(super) fn fly_hint(empty: bool) -> &'static str {
     if empty {
-        t!("Больше значков нет", "No more icons", ja: "これ以上アイコンはありません", pt: "Não há mais ícones", zh: "没有更多图标", es: "No hay más iconos", de: "Keine weiteren Symbole", fr: "Plus d’icônes", tr: "Başka simge yok", tw: "沒有更多圖示")
+        t!("Больше значков нет", "No more icons", ja: "これ以上アイコンはありません", pt: "Não há mais ícones", zh: "没有更多图标", es: "No hay más iconos", de: "Keine weiteren Symbole", fr: "Plus d’icônes", tr: "Başka simge yok", tw: "沒有更多圖示", uk: "Більше значків немає")
     } else {
-        t!("Средняя кнопка или Ctrl+клик: на панель", "Middle click or Ctrl+click: move to the bar", ja: "中クリックまたは Ctrl+クリック: バーに移動", pt: "Clique do meio ou Ctrl+clique: mover para a barra", zh: "中键或 Ctrl+单击：移到任务栏", es: "Clic central o Ctrl+clic: mover a la barra", fr: "Clic du milieu ou Ctrl+clic\u{00A0}: déplacer vers la barre", tw: "按中鍵或 Ctrl+按一下：移至工作列")
+        t!("Средняя кнопка или Ctrl+клик: на панель", "Middle click or Ctrl+click: move to the bar", ja: "中クリックまたは Ctrl+クリック: バーに移動", pt: "Clique do meio ou Ctrl+clique: mover para a barra", zh: "中键或 Ctrl+单击：移到任务栏", es: "Clic central o Ctrl+clic: mover a la barra", fr: "Clic du milieu ou Ctrl+clic\u{00A0}: déplacer vers la barre", tw: "按中鍵或 Ctrl+按一下：移至工作列", uk: "Середня кнопка або Ctrl+клік: на панель")
     }
 }
 
@@ -157,6 +173,9 @@ pub(super) unsafe fn fly_toggle() {
 }
 
 pub(super) unsafe fn hide_tray_flyout(window: HWND) {
+    cancel_fly_press(window);
+    tray::hover::leave(window);
+    FHOT.set(-1);
     TRAY_MENU_OWNER.set(0);
     TRAY_MENU_UNTIL.set(0);
     KillTimer(window, 1);
@@ -210,8 +229,8 @@ pub(super) unsafe fn choose_shown() {
     let head = (
         null_mut(),
         "\u{E7F4}",
-        t!("Значки на панели", "Icons on the bar", ja: "バー上のアイコン", pt: "Ícones na barra", zh: "任务栏上的图标", es: "Iconos en la barra", fr: "Icônes de la barre", tw: "工作列上的圖示").to_string(),
-        t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıkla", tw: "按一下以顯示或隱藏").to_string(),
+        t!("Значки на панели", "Icons on the bar", ja: "バー上のアイコン", pt: "Ícones na barra", zh: "任务栏上的图标", es: "Iconos en la barra", fr: "Icônes de la barre", tw: "工作列上的圖示", uk: "Значки на панелі").to_string(),
+        t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıkla", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати").to_string(),
     );
     let bar = BAR.load(Relaxed) as HWND;
     fly::menu(tip_cx(&bar_layout(bar), TAPP), Some(head), items, move |i| {
@@ -238,20 +257,44 @@ pub(super) unsafe fn tf_progress(n: i32) -> f32 {
     ease(((age - 25.0 * n as f32) / 200.0).clamp(0.0, 1.0))
 }
 
+fn fly_cell_at(lp: LPARAM, n: usize) -> i32 {
+    let (x, y) = ((lp & 0xffff) as i16 as i32 - fly_px(8), ((lp >> 16) & 0xffff) as i16 as i32 - fly_px(8));
+    let cols = fly_cols(n);
+    if x < 0 || y < 0 || x >= fly_px(FCELL) * cols as i32 {
+        return -1;
+    }
+    let i = (y / fly_px(FCELL)) * cols as i32 + x / fly_px(FCELL);
+    if i < n as i32 { i } else { -1 }
+}
+
+unsafe fn release_fly_press(hwnd: HWND, lp: LPARAM, press: FlyPress) {
+    if GetCapture() != hwnd { return; }
+    ReleaseCapture();
+    let hidden = over_idx();
+    let Some(&target) = hidden.get(fly_cell_at(lp, hidden.len()) as usize) else { return };
+    let owner = |t: &TIcon| (t.hwnd, t.uid, t.guid);
+    let moved = press.moved(lp);
+    if !moved {
+        let click = TAPPS.with_borrow(|icons| {
+            let t = &icons[target]; (owner(t) == press.owner).then_some((t.hwnd, t.uid, t.cb, t.ver))
+        });
+        if let Some(t) = click { tray_click(t, true); }
+    } else {
+        TAPPS.with_borrow(|icons| {
+            let Some(&source) = hidden.iter().find(|&&i| owner(&icons[i]) == press.owner) else { return };
+            let (from, to) = (&icons[source].overflow_key, &icons[target].overflow_key);
+            if from != to {
+                tray::drag_overflow(hidden.iter().map(|&i| icons[i].overflow_key.clone()), from, to);
+                InvalidateRect(hwnd, null(), 0);
+            }
+        });
+    }
+}
+
 pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE) && IsWindowVisible(hwnd) != 0 {
         fly_refresh();
     }
-    let cell_at = |lp: LPARAM| -> i32 {
-        let (x, y) = ((lp & 0xffff) as i16 as i32 - fly_px(8), ((lp >> 16) & 0xffff) as i16 as i32 - fly_px(8));
-        let n = over_idx().len();
-        let cols = fly_cols(n);
-        if x < 0 || y < 0 || x >= fly_px(FCELL) * cols as i32 {
-            return -1;
-        }
-        let i = (y / fly_px(FCELL)) * cols as i32 + x / fly_px(FCELL);
-        if i < n as i32 { i } else { -1 }
-    };
     match msg {
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = zeroed();
@@ -268,32 +311,30 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             let f = hint_font(fly_px(12));
             let of = SelectObject(dc, f);
             SetBkMode(dc, TRANSPARENT as i32);
-            let mut tip = String::new();
+            let tip = fly_hint(over.is_empty());
             TAPPS.with_borrow(|t| {
-                for (n, ti) in over.iter().map(|&i| &t[i]).enumerate() {
+                for (n, &ix) in over.iter().enumerate() {
+                    let ti = &t[ix];
                     let (x, y) = (fly_px(8) + (n % cols) as i32 * fly_px(FCELL), fly_px(8) + (n / cols) as i32 * fly_px(FCELL));
                     if FHOT.get() == n as i32 {
-                        fill(dc, RECT { left: x, top: y, right: x + fly_px(FCELL), bottom: y + fly_px(FCELL) }, pal().hover, fly_px(6));
-                        tip = ti.tip.clone();
+                        fill(dc, RECT { left: x, top: y, right: x + fly_px(FCELL), bottom: y + fly_px(FCELL) }, tray::hover::color(), fly_px(6));
                     }
                     if !ti.icon.is_null() {
                         // 16 logical px, the small-icon size apps make theirs for: any other size gets resampled and blurs
                         let r = tray::overflow_icon_bounds(n, cols);
                         let size = r.right - r.left;
                         icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
+                        tray_attention(dc, ix, r.left, r.top, size);
                     }
                 }
             });
-            if tip.is_empty() {
-                tip = fly_hint(over.is_empty()).into();
-            }
             // the same footer band fly_size measured the hint wrapped into: below the icon grid (plus its pad gap), above the bottom pad (#677)
             let tr = if over.is_empty() {
                 RECT { left: fly_px(10), top: fly_px(4), right: r.right - fly_px(10), bottom: r.bottom - fly_px(4) }
             } else {
                 RECT { left: fly_px(10), top: fly_px(8) + over.len().div_ceil(cols) as i32 * fly_px(FCELL) + fly_px(8), right: r.right - fly_px(10), bottom: r.bottom - fly_px(4) }
             };
-            winrust_common::dwrite::draw_text(dc, &tip, tr, pal().dim, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK);
+            winrust_common::dwrite::draw_text(dc, tip, tr, pal().dim, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK);
             SelectObject(dc, of);
             DeleteObject(f);
             BitBlt(wdc, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
@@ -305,36 +346,58 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
         }
         WM_ERASEBKGND => 1,
         WM_MOUSEMOVE => {
-            let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-            TrackMouseEvent(&mut tme);
-            if FHOT.replace(cell_at(lp)) != cell_at(lp) {
+            let n = fly_cell_at(lp, over_idx().len());
+            let dragging = if let Some(mut press) = FLY_PRESS.get() {
+                press.dragged = press.moved(lp);
+                FLY_PRESS.set(Some(press));
+                true
+            } else {
+                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                TrackMouseEvent(&mut tme);
+                false
+            };
+            if FHOT.replace(n) != n {
+                tray::hover::leave(hwnd);
+                if n >= 0 && !dragging { tray::hover::start(hwnd, over_idx().get(n as usize).copied(), NONE); }
                 InvalidateRect(hwnd, null(), 0);
             }
             0
         }
         WM_MOUSELEAVE => {
+            tray::hover::leave(hwnd);
             FHOT.set(-1);
             InvalidateRect(hwnd, null(), 0);
             0
         }
+        WM_CAPTURECHANGED | WM_CANCELMODE => { cancel_fly_press(hwnd); 0 }
+        WM_LBUTTONUP => {
+            if let Some(press) = FLY_PRESS.take() { release_fly_press(hwnd, lp, press); }
+            0
+        }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
-            let i = cell_at(lp);
-            let ti = over_idx().get(i.max(0) as usize).and_then(|&k| TAPPS.with_borrow(|t| t.get(k).map(|x| ((x.hwnd, x.uid, x.cb, x.ver), x.key.clone()))));
-            if let (true, Some((t, key))) = (i >= 0, ti) {
+            tray::hover::leave(hwnd);
+            cancel_fly_press(hwnd);
+            let hidden = over_idx();
+            let cell = hidden.get(fly_cell_at(lp, hidden.len()) as usize).copied();
+            if let Some(i) = cell {
+                let (owner, cb, ver, key) = TAPPS.with_borrow(|icons| {
+                    let t = &icons[i]; ((t.hwnd, t.uid, t.guid), t.cb, t.ver, t.key.clone())
+                });
                 // middle-click, or Ctrl+left for touchpads without a middle button
-                let move_to_bar = msg == WM_MBUTTONDOWN || (msg == WM_LBUTTONDOWN && GetAsyncKeyState(VK_CONTROL as i32) < 0);
-                if move_to_bar {
+                if msg == WM_MBUTTONDOWN || (msg == WM_LBUTTONDOWN && GetAsyncKeyState(VK_CONTROL as i32) < 0) {
                     toggle_shown(&key);
                     fly_refresh();
+                } else if msg == WM_LBUTTONDOWN {
+                    TRAY_MENU_OWNER.set(0);
+                    TRAY_MENU_UNTIL.set(0);
+                    SetCapture(hwnd);
+                    FLY_PRESS.set(Some(FlyPress { owner, origin: lp, dragged: false }));
                 } else {
                     let mut pid = 0;
-                    GetWindowThreadProcessId(t.0, &mut pid);
-                    // A right click keeps the panel for the app's menu. After a left click it goes as soon as anything
-                    // comes to the front, the app's window included, like Windows 11 (#1001).
-                    let menu = msg == WM_RBUTTONDOWN;
-                    TRAY_MENU_OWNER.set(if menu { pid } else { 0 });
-                    TRAY_MENU_UNTIL.set(if menu { now_ms() + 700 } else { 0 });
-                    tray_click(t, msg == WM_LBUTTONDOWN);
+                    GetWindowThreadProcessId(owner.0, &mut pid);
+                    TRAY_MENU_OWNER.set(pid);
+                    TRAY_MENU_UNTIL.set(now_ms() + 700);
+                    tray_click((owner.0, owner.1, cb, ver), false);
                 }
             }
             0
@@ -489,11 +552,11 @@ unsafe fn paint_vol_osd(hwnd: HWND, wdc: HDC, r: RECT) {
 /// What each button on the screenshot's notice says (the ‹ › arrows say nothing: they are glyphs).
 fn notice_label(b: shot::NoticeBtn) -> String {
     match b {
-        shot::NoticeBtn::Folder => t!("Открыть папку", "Open folder", ja: "フォルダーを開く", pt: "Abrir pasta", zh: "打开文件夹", es: "Abrir carpeta", de: "Ordner öffnen", fr: "Ouvrir le dossier", tr: "Klasörü aç", tw: "開啟資料夾", ko: "폴더 열기").to_string(),
-        shot::NoticeBtn::Copy => t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制", es: "Copiar", de: "Kopieren", fr: "Copier", tr: "Kopyala", tw: "複製", ko: "복사").to_string(),
-        shot::NoticeBtn::Edit if shot::notice_video() => t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", cs: "Otevřít", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기").to_string(),
-        shot::NoticeBtn::Edit => t!("Изменить", "Edit", ja: "編集", pt: "Editar", zh: "编辑", es: "Editar", de: "Bearbeiten", fr: "Modifier", tr: "Düzenle", tw: "編輯", ko: "편집").to_string(),
-        shot::NoticeBtn::Close => t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭", es: "Cerrar", de: "Schließen", fr: "Fermer", tr: "Kapat", tw: "關閉", ko: "닫기").to_string(),
+        shot::NoticeBtn::Folder => t!("Открыть папку", "Open folder", ja: "フォルダーを開く", pt: "Abrir pasta", zh: "打开文件夹", es: "Abrir carpeta", de: "Ordner öffnen", fr: "Ouvrir le dossier", tr: "Klasörü aç", tw: "開啟資料夾", ko: "폴더 열기", uk: "Відкрити теку").to_string(),
+        shot::NoticeBtn::Copy => t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制", es: "Copiar", de: "Kopieren", fr: "Copier", tr: "Kopyala", tw: "複製", ko: "복사", uk: "Копіювати").to_string(),
+        shot::NoticeBtn::Edit if shot::notice_video() => t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", cs: "Otevřít", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기", uk: "Відкрити").to_string(),
+        shot::NoticeBtn::Edit => t!("Изменить", "Edit", ja: "編集", pt: "Editar", zh: "编辑", es: "Editar", de: "Bearbeiten", fr: "Modifier", tr: "Düzenle", tw: "編輯", ko: "편집", uk: "Змінити").to_string(),
+        shot::NoticeBtn::Close => t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭", es: "Cerrar", de: "Schließen", fr: "Fermer", tr: "Kapat", tw: "關閉", ko: "닫기", uk: "Закрити").to_string(),
         shot::NoticeBtn::Prev | shot::NoticeBtn::Next => String::new(),
     }
 }
@@ -953,17 +1016,18 @@ pub(super) unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
 /// Tooltip text of a bar element ("" = none).
 pub(super) unsafe fn tip_text(h: i32) -> String {
     match h {
-        SEARCH => t!("Search", "Search", tw: "搜尋").into(),
-        TRASH => t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통").into(),
-        TASKVIEW => t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas", es: "Vista de tareas", de: "Aufgabenansicht", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기").into(),
-        BELL => t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", tw: "通知").into(),
+        TOOLS => t!("Инструменты", "Tools", tw: "工具", uk: "Інструменти").into(),
+        SEARCH => t!("Search", "Search", tw: "搜尋", zh: "搜索", uk: "Пошук").into(),
+        TRASH => t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик").into(),
+        TASKVIEW => t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas", es: "Vista de tareas", de: "Aufgabenansicht", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기", zh: "任务视图", uk: "Подання завдань").into(),
+        BELL => t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", tw: "通知", uk: "Сповіщення").into(),
         POW_R | POW_S | POW_H => crate::power_name(h).into(),
-        KEYB => t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘", es: "Teclado táctil", de: "Touchtastatur", fr: "Clavier tactile", tr: "Dokunmatik klavye", tw: "觸控式鍵盤", ko: "터치 키보드").into(),
-        0 => t!("Start", "Start", tw: "開始").into(),
-        TAPP => t!("Hidden icons", "Hidden icons", tw: "隱藏的圖示").into(),
-        GEAR if crate::winrust_settings().is_some() => t!("Настройки WinRust", "WinRust Settings", ja: "WinRust の設定", pt: "Configurações do WinRust", zh: "WinRust 设置", es: "Configuración de WinRust", de: "WinRust-Einstellungen", fr: "Paramètres de WinRust", tr: "WinRust ayarları", tw: "WinRust 設定", ko: "WinRust 설정").into(),
-        GEAR => t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置", es: "Configuración de la barra", de: "Leisteneinstellungen", fr: "Paramètres de la barre", tr: "Çubuk ayarları", tw: "工作列設定", ko: "작업 표시줄 설정").into(),
-        SHOWDESK => t!("Показать рабочий стол", "Show desktop", ja: "デスクトップを表示", pt: "Mostrar a área de trabalho", zh: "显示桌面", es: "Mostrar escritorio", de: "Desktop anzeigen", fr: "Afficher le bureau", tr: "Masaüstünü göster", tw: "顯示桌面").into(),
+        KEYB => t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘", es: "Teclado táctil", de: "Touchtastatur", fr: "Clavier tactile", tr: "Dokunmatik klavye", tw: "觸控式鍵盤", ko: "터치 키보드", uk: "Сенсорна клавіатура").into(),
+        0 => t!("Start", "Start", tw: "開始", zh: "开始", uk: "Пуск").into(),
+        TAPP => t!("Hidden icons", "Hidden icons", tw: "隱藏的圖示", zh: "隐藏的图标", uk: "Приховані значки").into(),
+        GEAR if crate::winrust_settings().is_some() => t!("Настройки WinRust", "WinRust Settings", ja: "WinRust の設定", pt: "Configurações do WinRust", zh: "WinRust 设置", es: "Configuración de WinRust", de: "WinRust-Einstellungen", fr: "Paramètres de WinRust", tr: "WinRust ayarları", tw: "WinRust 設定", ko: "WinRust 설정", uk: "Налаштування WinRust").into(),
+        GEAR => t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置", es: "Configuración de la barra", de: "Leisteneinstellungen", fr: "Paramètres de la barre", tr: "Çubuk ayarları", tw: "工作列設定", ko: "작업 표시줄 설정", uk: "Налаштування панелі").into(),
+        SHOWDESK => t!("Показать рабочий стол", "Show desktop", ja: "デスクトップを表示", pt: "Mostrar a área de trabalho", zh: "显示桌面", es: "Mostrar escritorio", de: "Desktop anzeigen", fr: "Afficher le bureau", tr: "Masaüstünü göster", tw: "顯示桌面", uk: "Показати робочий стіл").into(),
         CLOCK => {
             let mut t: SYSTEMTIME = zeroed();
             GetLocalTime(&mut t);
@@ -971,18 +1035,18 @@ pub(super) unsafe fn tip_text(h: i32) -> String {
             let n = GetDateFormatW(0x0400, 2, &t, null(), b.as_mut_ptr(), 80).max(1) as usize - 1; // DATE_LONGDATE
             String::from_utf16_lossy(&b[..n])
         }
-        LANG => tf!("Язык ввода: {}", "Input language: {}", ja: "入力言語: {}", pt: "Idioma de entrada: {}", zh: "输入语言：{}", es: "Idioma de entrada: {}", de: "Eingabesprache: {}", fr: "Langue de saisie\u{00A0}: {}", tr: "Giriş dili: {}", tw: "輸入語言：{}", current_name()),
+        LANG => tf!("Язык ввода: {}", "Input language: {}", ja: "入力言語: {}", pt: "Idioma de entrada: {}", zh: "输入语言：{}", es: "Idioma de entrada: {}", de: "Eingabesprache: {}", fr: "Langue de saisie\u{00A0}: {}", tr: "Giriş dili: {}", tw: "輸入語言：{}", uk: "Мова вводу: {}", current_name()),
         WIFI_I => match net() {
-            Link::Wifi(q) => tf!("Wi‑Fi · сигнал {q}%", "Wi‑Fi · signal {q}%", ja: "Wi‑Fi · 信号 {q}%", pt: "Wi‑Fi · sinal {q}%", zh: "Wi‑Fi · 信号 {q}%", es: "Wi‑Fi · señal {q}%", de: "Wi‑Fi · Signal {q} %", fr: "Wi‑Fi · signal {q}\u{00A0}%", tr: "Wi-Fi · sinyal %{q}", tw: "Wi‑Fi · 訊號 {q}%"),
-            Link::NoInternet(_) => t!("Wi‑Fi подключён, но интернета нет", "Wi‑Fi connected, no internet", ja: "Wi‑Fi 接続済み、インターネットなし", pt: "Wi‑Fi conectado, sem internet", zh: "Wi‑Fi 已连接，无 Internet", es: "Wi‑Fi conectado, sin internet", de: "Wi‑Fi verbunden, kein Internet", fr: "Wi‑Fi connecté, sans accès à Internet", tr: "Wi-Fi bağlı, internet yok", tw: "Wi‑Fi 已連線，沒有網際網路").into(),
-            Link::Cable => t!("Интернет по кабелю", "Internet over a cable", ja: "有線のインターネット", pt: "Internet por cabo", zh: "有线网络", es: "Internet por cable", de: "Internet über Kabel", fr: "Internet par câble", tr: "Kablolu internet", tw: "有線網路").into(),
-            Link::Offline => t!("Нет подключения к сети", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線").into(),
+            Link::Wifi(q) => tf!("Wi‑Fi · сигнал {q}%", "Wi‑Fi · signal {q}%", ja: "Wi‑Fi · 信号 {q}%", pt: "Wi‑Fi · sinal {q}%", zh: "Wi‑Fi · 信号 {q}%", es: "Wi‑Fi · señal {q}%", de: "Wi‑Fi · Signal {q} %", fr: "Wi‑Fi · signal {q}\u{00A0}%", tr: "Wi-Fi · sinyal %{q}", tw: "Wi‑Fi · 訊號 {q}%", uk: "Wi‑Fi · сигнал {q}%"),
+            Link::NoInternet(_) => t!("Wi‑Fi подключён, но интернета нет", "Wi‑Fi connected, no internet", ja: "Wi‑Fi 接続済み、インターネットなし", pt: "Wi‑Fi conectado, sem internet", zh: "Wi‑Fi 已连接，无 Internet", es: "Wi‑Fi conectado, sin internet", de: "Wi‑Fi verbunden, kein Internet", fr: "Wi‑Fi connecté, sans accès à Internet", tr: "Wi-Fi bağlı, internet yok", tw: "Wi‑Fi 已連線，沒有網際網路", uk: "Wi‑Fi підключено, але інтернету немає").into(),
+            Link::Cable => t!("Интернет по кабелю", "Internet over a cable", ja: "有線のインターネット", pt: "Internet por cabo", zh: "有线网络", es: "Internet por cable", de: "Internet über Kabel", fr: "Internet par câble", tr: "Kablolu internet", tw: "有線網路", uk: "Інтернет через кабель").into(),
+            Link::Offline => t!("Нет подключения к сети", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線", uk: "Немає підключення до мережі").into(),
         },
         CPU_METER => widgets::cpu_tip(),
         VOL_I => vol_tip(),
         DEV_I => crate::devbat::list().iter().map(|d| format!("{} {}%", d.name, d.pct)).collect::<Vec<_>>().join("  ·  "),
         BAT_I => match BAT.get() {
-            (p, ac) if p >= 0 => tf!("Battery {p}%{}", "Battery {p}%{}", tw: "電量 {p}%{}", if ac { t!(" · plugged in", " · plugged in", tw: " · 已接上電源") } else { "" }),
+            (p, ac) if p >= 0 => tf!("Battery {p}%{}", "Battery {p}%{}", tw: "電量 {p}%{}", uk: "Батарея {p}%{}", if ac { t!(" · plugged in", " · plugged in", tw: " · 已接上電源", uk: " · від мережі") } else { "" }),
             _ => String::new(),
         },
         t if t > TAPP && t < TAPP + 100 => bar_idx().get((t - TAPP - 1) as usize).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|i| i.tip.clone()))).unwrap_or_default(),
@@ -1004,9 +1068,9 @@ pub(super) unsafe fn tip_text(h: i32) -> String {
 
 pub(super) fn vol_tip() -> String {
     match VOL.get() {
-        (v, false) if v >= 0 => tf!("Volume {v}%", "Volume {v}%", tw: "音量 {v}%"),
-        (_, true) => t!("Muted", "Muted", tw: "已靜音").into(),
-        _ => t!("Volume", "Volume", tw: "音量").into(),
+        (v, false) if v >= 0 => tf!("Volume {v}%", "Volume {v}%", tw: "音量 {v}%", zh: "音量 {v}%", uk: "Гучність {v}%"),
+        (_, true) => t!("Muted", "Muted", tw: "已靜音", zh: "已静音", uk: "Без звуку").into(),
+        _ => t!("Volume", "Volume", tw: "音量", zh: "音量", uk: "Гучність").into(),
     }
 }
 
@@ -1029,12 +1093,16 @@ unsafe fn tip_suppressed() -> bool {
 /// notice's bar instead — the picture, its time and size, and Copy / Edit / folder / ×. Returns false when
 /// suppressed or empty.
 pub(super) unsafe fn show_tip(s: String, cx: i32, buttons: bool) -> bool {
-    let osd = VOL_OSD_PENDING.load(Relaxed) && s == vol_tip() && !buttons;
+    show_tip_at(s, cx, buttons, None)
+}
+
+pub(super) unsafe fn show_tip_at(s: String, cx: i32, buttons: bool, anchor: Option<POINT>) -> bool {
+    let osd = anchor.is_none() && VOL_OSD_PENDING.load(Relaxed) && s == vol_tip() && !buttons;
     if osd {
         VOL_OSD_PENDING.store(false, Relaxed);
     }
     let tw = TIPWND.get();
-    if tw.is_null() || tip_suppressed() {
+    if tw.is_null() || (anchor.is_none() && tip_suppressed()) || (anchor.is_some() && shot::notice_on()) {
         return false;
     }
     if buttons {
@@ -1091,7 +1159,14 @@ pub(super) unsafe fn show_tip(s: String, cx: i32, buttons: bool) -> bool {
     let (w, h) = (tw_px + sc(16), th_px + sc(10));
     TIP.set(s);
     TIP_BTNS.set(Vec::new());
-    place_tip(tw, w, h, cx, 8);
+    if let Some(pt) = anchor {
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as _;
+        GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let (x, y) = tray::hover::position(mi.rcMonitor, pt, w, h, sc(22));
+        SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
+        SetWindowPos(tw, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else { place_tip(tw, w, h, cx, 8); }
     InvalidateRect(tw, null(), 1);
     true
 }

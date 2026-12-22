@@ -112,11 +112,11 @@ fn with_proc<T>(pid: u32, access: u32, f: impl FnOnce(HANDLE) -> T) -> Option<T>
 }
 
 pub static PRIORITIES: std::sync::LazyLock<[(&'static str, u32); 5]> = std::sync::LazyLock::new(|| [
-    (t!("Низкий", "Low", ja: "低", pt: "Baixa", zh: "低", es: "Baja", de: "Niedrig", fr: "Faible", tr: "Düşük", tw: "低"), IDLE_PRIORITY_CLASS),
-    (t!("Ниже среднего", "Below normal", ja: "通常以下", pt: "Abaixo do normal", zh: "低于正常", es: "Por debajo de lo normal", de: "Niedriger als normal", fr: "Inférieure à la normale", tr: "Normalin altında", tw: "低於標準"), BELOW_NORMAL_PRIORITY_CLASS),
-    (t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常", tw: "標準", ko: "기본"), NORMAL_PRIORITY_CLASS),
-    (t!("Выше среднего", "Above normal", ja: "通常以上", pt: "Acima do normal", zh: "高于正常", es: "Por encima de lo normal", de: "Höher als normal", fr: "Supérieure à la normale", tr: "Normalin üstünde", tw: "高於標準"), ABOVE_NORMAL_PRIORITY_CLASS),
-    (t!("Высокий", "High", ja: "高", pt: "Alta", zh: "高", es: "Alta", de: "Hoch", fr: "Élevée", tr: "Yüksek", tw: "高"), HIGH_PRIORITY_CLASS),
+    (t!("Низкий", "Low", ja: "低", pt: "Baixa", zh: "低", es: "Baja", de: "Niedrig", fr: "Faible", tr: "Düşük", tw: "低", uk: "Низький"), IDLE_PRIORITY_CLASS),
+    (t!("Ниже среднего", "Below normal", ja: "通常以下", pt: "Abaixo do normal", zh: "低于正常", es: "Por debajo de lo normal", de: "Niedriger als normal", fr: "Inférieure à la normale", tr: "Normalin altında", tw: "低於標準", uk: "Нижче середнього"), BELOW_NORMAL_PRIORITY_CLASS),
+    (t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常", tw: "標準", ko: "기본", uk: "Звичайний"), NORMAL_PRIORITY_CLASS),
+    (t!("Выше среднего", "Above normal", ja: "通常以上", pt: "Acima do normal", zh: "高于正常", es: "Por encima de lo normal", de: "Höher als normal", fr: "Supérieure à la normale", tr: "Normalin üstünde", tw: "高於標準", uk: "Вище середнього"), ABOVE_NORMAL_PRIORITY_CLASS),
+    (t!("Высокий", "High", ja: "高", pt: "Alta", zh: "高", es: "Alta", de: "Hoch", fr: "Élevée", tr: "Yüksek", tw: "高", uk: "Високий"), HIGH_PRIORITY_CLASS),
 ]);
 
 pub fn set_priority(pid: u32, class: u32) -> bool {
@@ -550,8 +550,8 @@ pub fn hung_windows() -> Vec<(u32, String)> {
 /// Диалог выбора файла (тот же, что у кнопки «Обзор…» в «Выполнить»). None — отменили.
 pub fn pick_file(owner: HWND, initial: &str) -> Option<String> {
     let spec = format!("{}|*.exe;*.bat;*.cmd;*.com;*.lnk|{}|*.*|",
-        t!("Программы", "Programs", ja: "プログラム", pt: "Programas", zh: "程序", tw: "程式"),
-        t!("Все файлы", "All files", ja: "すべてのファイル", pt: "Todos os arquivos", zh: "所有文件", tw: "所有檔案"));
+        t!("Программы", "Programs", ja: "プログラム", pt: "Programas", zh: "程序", tw: "程式", uk: "Програми"),
+        t!("Все файлы", "All files", ja: "すべてのファイル", pt: "Todos os arquivos", zh: "所有文件", tw: "所有檔案", uk: "Усі файли"));
     if !initial.trim().is_empty() { return native_pick_file(owner, initial, &spec); }
     winrust_picker::choose(owner as _, &spec, || native_pick_file(owner, initial, &spec).map(Into::into))
         .map(|p| p.to_string_lossy().into_owned())
@@ -563,7 +563,7 @@ fn native_pick_file(owner: HWND, initial: &str, spec: &str) -> Option<String> {
     let start: Vec<u16> = initial.trim().trim_matches('"').encode_utf16().take(1023).collect();
     buf[..start.len()].copy_from_slice(&start);
     let filter = wide(&spec.replace('|', "\0"));
-    let title = wide(t!("Обзор", "Browse", ja: "参照", pt: "Procurar", zh: "浏览", tw: "瀏覽"));
+    let title = wide(t!("Обзор", "Browse", ja: "参照", pt: "Procurar", zh: "浏览", tw: "瀏覽", uk: "Огляд"));
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = owner;

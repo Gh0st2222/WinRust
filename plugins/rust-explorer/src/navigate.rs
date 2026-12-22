@@ -61,13 +61,13 @@ pub(super) fn open_path(h: HWND, p: PathBuf) {
         let hw = h as usize; // HWND is not Send
         std::thread::spawn(move || {
             let ok = net_list_shares(hw as HWND, &server).is_some();
-            unsafe { PostMessageW(hw as HWND, WM_NET, Box::into_raw(Box::new((p, ok))) as usize, 0) };
+            let _ = wm::NET.post(hw as isize, (p, ok));
         });
     } else if unc_share(&p).is_some() && !p.is_dir() {
         let hw = h as usize; // HWND is not Send
         std::thread::spawn(move || {
             let ok = net_connect(hw as HWND, &p);
-            unsafe { PostMessageW(hw as HWND, WM_NET, Box::into_raw(Box::new((p, ok))) as usize, 0) };
+            let _ = wm::NET.post(hw as isize, (p, ok));
         });
     } else if this_pc(&p) || is_bin(&p) || sh::is_portable(&p) || zipx::split_zip(&p).is_some() || p.is_dir() || !run_address_cmd(h, &p.to_string_lossy(), &cur_dir()) {
         load(h, p);
@@ -175,10 +175,19 @@ fn strip_link_ext(name: &str) -> &str {
 /// Display text of a row: shortcuts always hide their `.lnk` / `.url` / `.pif` extension (matching Explorer),
 /// and desktop rows also reduce public-desktop paths to the file name and localize the Recycle Bin.
 pub(super) fn shown_name(name: &str, desktop: bool) -> String {
-    if !desktop { return strip_link_ext(name).to_string(); }
-    if name == BIN { return t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통").to_string(); }
-    let file = std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned());
-    strip_link_ext(&file).to_string()
+    display_label(name, desktop, ui::searching())
+}
+
+/// The text of a row: the file name alone on the desktop and for search results (their rows carry whole paths), the
+/// row's own name otherwise.
+fn display_label(name: &str, desktop: bool, search: bool) -> String {
+    if desktop && name == BIN { return t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик").to_string(); }
+    let shown = if desktop || search {
+        std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned())
+    } else {
+        name.to_string()
+    };
+    strip_link_ext(&shown).to_string()
 }
 
 /// Type-ahead of the virtual list (LVN_ODFINDITEM): the first row at or after `start` whose name begins with `typed`, wrapping
@@ -192,7 +201,7 @@ pub(super) fn find_row(len: usize, start: usize, typed: &str, name_at: impl Fn(u
 
 pub(super) fn this_pc(path: &Path) -> bool { path.as_os_str() == THIS_PC }
 
-pub(super) fn pc_label() -> &'static str { t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑", es: "Este equipo", de: "Dieser PC", fr: "Ce PC", tr: "Bu Bilgisayar", tw: "本機", ko: "내 PC") }
+pub(super) fn pc_label() -> &'static str { t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑", es: "Este equipo", de: "Dieser PC", fr: "Ce PC", tr: "Bu Bilgisayar", tw: "本機", ko: "내 PC", uk: "Цей ПК") }
 
 pub(super) fn address_text(path: &Path) -> String {
     if this_pc(path) { pc_label().into() } else { path.to_string_lossy().into_owned() }
@@ -395,7 +404,7 @@ pub(super) fn tab_detach(h: HWND, i: usize) {
     let dir = ST.with_borrow(|st| (st.tabs.len() > 1).then(|| st.tabs.get(i).map(|t| t.dir.clone())).flatten());
     let Some(dir) = dir else { return };
     if let Err(e) = new_window(&dir) {
-        warn(h, &tf!("Не удалось открыть новое окно: {}", "Couldn't open a new window: {}", ja: "新しいウィンドウを開けませんでした: {}", pt: "Não foi possível abrir uma nova janela: {}", zh: "无法打开新窗口：{}", es: "No se pudo abrir una ventana nueva: {}", de: "Neues Fenster konnte nicht geöffnet werden: {}", fr: "Impossible d’ouvrir une nouvelle fenêtre : {}", tr: "Yeni pencere açılamadı: {}", tw: "無法開啟新視窗：{}", ko: "새 창을 열 수 없습니다: {}", e));
+        warn(h, &tf!("Не удалось открыть новое окно: {}", "Couldn't open a new window: {}", ja: "新しいウィンドウを開けませんでした: {}", pt: "Não foi possível abrir uma nova janela: {}", zh: "无法打开新窗口：{}", es: "No se pudo abrir una ventana nueva: {}", de: "Neues Fenster konnte nicht geöffnet werden: {}", fr: "Impossible d’ouvrir une nouvelle fenêtre : {}", tr: "Yeni pencere açılamadı: {}", tw: "無法開啟新視窗：{}", ko: "새 창을 열 수 없습니다: {}", uk: "Не вдалося відкрити нове вікно: {}", e));
         return;
     }
     let (tab, was_active) = ST.with_borrow_mut(|st| {
@@ -720,5 +729,21 @@ mod imagelist_resize_tests {
             DestroyWindow(lv);
             ImageList_Destroy(new as _);
         }
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::display_label;
+
+    #[test]
+    fn search_results_show_the_file_name_not_the_whole_path() {
+        // search rows carry absolute paths (finding.rs): the column shows the last part
+        assert_eq!(display_label(r"C:\Users\me\Documents\report.txt", false, true), "report.txt");
+        assert_eq!(display_label(r"C:\Users\me\Downloads\tool.lnk", false, true), "tool");
+        // a folder listing keeps its own row names
+        assert_eq!(display_label("report.txt", false, false), "report.txt");
+        // the desktop shortens too
+        assert_eq!(display_label("report.txt", true, false), "report.txt");
     }
 }

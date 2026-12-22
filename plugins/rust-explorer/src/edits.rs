@@ -72,7 +72,7 @@ pub(super) unsafe extern "system" fn label_proc(h: HWND, m: u32, wp: WPARAM, lp:
         }
         if m == WM_LABEL_FULL {
             // the thumbnail view shows a shortened label: replace what the list put in the box with the whole name
-            let (name, sel) = *Box::from_raw(lp as *mut (Vec<u16>, usize));
+            let (name, sel) = wm::LABEL_FULL.take(wp);
             SetWindowTextW(h, name.as_ptr());
             SendMessageW(h, EM_SETSEL, 0, sel as isize);
             return 1;

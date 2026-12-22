@@ -4,6 +4,9 @@
 //! Runs on its own thread and message loop so a busy bar cannot stall it.
 mod text;
 mod ui;
+pub(crate) mod pin;
+mod lens;
+pub(crate) mod hint;
 use self::ui::{DragKind, Handle, Mode, Rect, RectF, SelAction, SelBarLayout, Stroke, Tool, TopAction, TopBarLayout};
 use std::{
     cell::RefCell,
@@ -117,32 +120,32 @@ fn argb(c: u32, alpha: u8) -> u32 {
 
 fn top_item_meta(act: TopAction) -> (&'static str, &'static str) {
     match act {
-        TopAction::Video(false) => ("\u{E722}", t!("Снимок", "Photo", ja: "静止画", pt: "Foto", zh: "截图", cs: "Snímek", es: "Foto", de: "Foto", fr: "Photo", tr: "Fotoğraf", tw: "截圖", ko: "캡처")),
+        TopAction::Video(false) => ("\u{E722}", t!("Снимок", "Photo", ja: "静止画", pt: "Foto", zh: "截图", cs: "Snímek", es: "Foto", de: "Foto", fr: "Photo", tr: "Fotoğraf", tw: "截圖", ko: "캡처", uk: "Знімок")),
         TopAction::Video(true) if crate::rec::running() => ("\u{E71A}", crate::rec::stop_text()),
-        TopAction::Video(true) => ("\u{E714}", t!("Видео", "Video", ja: "動画", pt: "Vídeo", zh: "视频", cs: "Video", es: "Vídeo", de: "Video", fr: "Vidéo", tr: "Video", tw: "影片", ko: "동영상")),
-        TopAction::Mode(Mode::Region) => ("\u{E7A8}", t!("Область", "Region", tw: "區域")),
-        TopAction::Mode(Mode::Window) => ("\u{E737}", t!("Окно", "Window", tw: "視窗")),
-        TopAction::Mode(Mode::Full) => ("\u{E740}", t!("Весь", "Full", tw: "全螢幕")),
+        TopAction::Video(true) => ("\u{E714}", t!("Видео", "Video", ja: "動画", pt: "Vídeo", zh: "视频", cs: "Video", es: "Vídeo", de: "Video", fr: "Vidéo", tr: "Video", tw: "影片", ko: "동영상", uk: "Відео")),
+        TopAction::Mode(Mode::Region) => ("\u{E7A8}", t!("Область", "Region", tw: "區域", zh: "区域", uk: "Регіон")),
+        TopAction::Mode(Mode::Window) => ("\u{E737}", t!("Окно", "Window", tw: "視窗", zh: "窗口", uk: "Вікно")),
+        TopAction::Mode(Mode::Full) => ("\u{E740}", t!("Весь", "Full", tw: "全螢幕", zh: "全屏", uk: "Повний")),
         TopAction::Close => ("\u{E8BB}", ""),
     }
 }
 
 fn sel_item_meta(act: SelAction) -> (&'static str, &'static str) {
     match act {
-        SelAction::Tool(Tool::Pen) => ("\u{E76D}", t!("Перо", "Pen", tw: "畫筆")),
-        SelAction::Tool(Tool::Rect) => ("\u{E739}", t!("Рамка", "Box", tw: "方框")),
-        SelAction::Tool(Tool::Arrow) => ("\u{E72A}", t!("Стрелка", "Arrow", tw: "箭頭")),
-        SelAction::Tool(Tool::Blur) => ("\u{E80A}", t!("Размыть", "Blur", tw: "模糊")),
+        SelAction::Tool(Tool::Pen) => ("\u{E76D}", t!("Перо", "Pen", tw: "畫筆", zh: "画笔", uk: "Перо")),
+        SelAction::Tool(Tool::Rect) => ("\u{E739}", t!("Рамка", "Box", tw: "方框", zh: "矩形框", uk: "Рамка")),
+        SelAction::Tool(Tool::Arrow) => ("\u{E72A}", t!("Стрелка", "Arrow", tw: "箭頭", zh: "箭头", uk: "Стрілка")),
+        SelAction::Tool(Tool::Blur) => ("\u{E80A}", t!("Размыть", "Blur", tw: "模糊", zh: "模糊", uk: "Розмити")),
         SelAction::Undo => ("\u{E7A7}", ""),
-        SelAction::Pin => ("\u{E718}", t!("Закреп.", "Pin", tw: "釘選")),
-        SelAction::Edit => ("\u{E790}", t!("Изм.", "Edit", tw: "編輯")),
-        SelAction::Save => ("\u{E74E}", t!("Сохр.", "Save", tw: "儲存")),
-        SelAction::Text => ("\u{E8D2}", t!("Текст", "Text", ja: "テキスト", pt: "Texto", zh: "文字", es: "Texto", de: "Text", fr: "Texte", tr: "Metin", tw: "文字")),
-        SelAction::Copy => ("\u{E8C8}", t!("Копир.", "Copy", tw: "複製")),
+        SelAction::Pin => ("\u{E718}", t!("Закреп.", "Pin", tw: "釘選", zh: "贴图", uk: "Закріп.")),
+        SelAction::Edit => ("\u{E790}", t!("Изм.", "Edit", tw: "編輯", zh: "编辑", uk: "Змін.")),
+        SelAction::Save => ("\u{E74E}", t!("Сохр.", "Save", tw: "儲存", zh: "保存", uk: "Збер.")),
+        SelAction::Text => ("\u{E8D2}", t!("Текст", "Text", ja: "テキスト", pt: "Texto", zh: "文字", es: "Texto", de: "Text", fr: "Texte", tr: "Metin", tw: "文字", uk: "Текст")),
+        SelAction::Copy => ("\u{E8C8}", t!("Копир.", "Copy", tw: "複製", zh: "复制", uk: "Копіюв.")),
         SelAction::Clear => ("\u{E8BB}", ""),
-        SelAction::Sound if sound_on() => ("\u{E767}", t!("Со звуком", "Sound on", ja: "音声あり", pt: "Com som", zh: "有声音", cs: "Se zvukem", es: "Con sonido", de: "Mit Ton", fr: "Avec son", tr: "Sesli", tw: "有聲音", ko: "소리 켬")),
-        SelAction::Sound => ("\u{E74F}", t!("Без звука", "Sound off", ja: "音声なし", pt: "Sem som", zh: "无声音", cs: "Bez zvuku", es: "Sin sonido", de: "Ohne Ton", fr: "Sans son", tr: "Sessiz", tw: "無聲音", ko: "소리 끔")),
-        SelAction::Record => ("\u{E7C8}", t!("Записать", "Record", ja: "録画", pt: "Gravar", zh: "录制", cs: "Nahrát", es: "Grabar", de: "Aufnehmen", fr: "Enregistrer", tr: "Kaydet", tw: "錄製", ko: "녹화")),
+        SelAction::Sound if sound_on() => ("\u{E767}", t!("Со звуком", "Sound on", ja: "音声あり", pt: "Com som", zh: "有声音", cs: "Se zvukem", es: "Con sonido", de: "Mit Ton", fr: "Avec son", tr: "Sesli", tw: "有聲音", ko: "소리 켬", uk: "Зі звуком")),
+        SelAction::Sound => ("\u{E74F}", t!("Без звука", "Sound off", ja: "音声なし", pt: "Sem som", zh: "无声音", cs: "Bez zvuku", es: "Sin sonido", de: "Ohne Ton", fr: "Sans son", tr: "Sessiz", tw: "無聲音", ko: "소리 끔", uk: "Звук вимкнено")),
+        SelAction::Record => ("\u{E7C8}", t!("Записать", "Record", ja: "録画", pt: "Gravar", zh: "录制", cs: "Nahrát", es: "Grabar", de: "Aufnehmen", fr: "Enregistrer", tr: "Kaydet", tw: "錄製", ko: "녹화", uk: "Записати")),
     }
 }
 
@@ -696,6 +699,7 @@ unsafe fn paint(hw: HWND) {
                 draw_rrect_f(hdc, ind, pal.accent, None, ind.h());
             }
         }
+        lens::paint(hdc, s);
     });
 
     BitBlt(wdc, p.left, p.top, pw, ph, hdc, p.left, p.top, SRCCOPY);
@@ -794,156 +798,8 @@ unsafe fn complete(hw: HWND, kind: CompleteKind) {
             }
         }
         CompleteKind::Pin => {
-            spawn_pinned_window(piece, vx + r.left, vy + r.top, r.w(), r.h());
+            pin::spawn_pinned_window(piece, vx + r.left, vy + r.top, r.w(), r.h());
         }
-    }
-}
-
-struct PinState {
-    bmp: HBITMAP,
-    src_w: i32,
-    src_h: i32,
-}
-
-/// Spawns a lightweight always-on-top draggable and resizable preview window showing the captured snip.
-/// Drag edges/corners or scroll wheel to resize; right-click, double-click, or Esc closes it and frees its bitmap.
-fn spawn_pinned_window(bmp: HBITMAP, x: i32, y: i32, w: i32, h: i32) {
-    let bmp_raw = bmp as isize;
-    std::thread::spawn(move || unsafe {
-        windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(-4isize as _);
-        let (cls, hi) = (super::wide("WinRustSnipPin"), GetModuleHandleW(null()));
-        let mut wc: WNDCLASSW = zeroed();
-        wc.lpfnWndProc = Some(pin_proc);
-        wc.style = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
-        wc.hInstance = hi;
-        wc.hCursor = LoadCursorW(null_mut(), IDC_SIZEALL);
-        wc.lpszClassName = cls.as_ptr();
-        RegisterClassW(&wc);
-        let hw = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            cls.as_ptr(),
-            null(),
-            WS_POPUP | WS_THICKFRAME | WS_VISIBLE,
-            x,
-            y,
-            w + 4,
-            h + 4,
-            null_mut(),
-            null_mut(),
-            hi,
-            null(),
-        );
-        if hw.is_null() {
-            DeleteObject(bmp_raw as HBITMAP);
-            return;
-        }
-        let st = Box::new(PinState { bmp: bmp_raw as HBITMAP, src_w: w.max(1), src_h: h.max(1) });
-        SetWindowLongPtrW(hw, GWLP_USERDATA, Box::into_raw(st) as isize);
-        SetWindowPos(hw, null_mut(), x, y, w + 4, h + 4, SWP_NOZORDER | SWP_FRAMECHANGED);
-        InvalidateRect(hw, null(), 0);
-        let mut m: MSG = zeroed();
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
-        }
-    });
-}
-
-unsafe extern "system" fn pin_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_NCCALCSIZE if wp != 0 => 0,
-        WM_ERASEBKGND => 1,
-        WM_NCHITTEST => {
-            let mut wr: RECT = zeroed();
-            GetWindowRect(hw, &mut wr);
-            let (px, py) = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
-            let grip = 8;
-            let (l, r, t, b) = (px < wr.left + grip, px >= wr.right - grip, py < wr.top + grip, py >= wr.bottom - grip);
-            match (l, r, t, b) {
-                (true, _, true, _) => HTTOPLEFT as LRESULT,
-                (_, true, true, _) => HTTOPRIGHT as LRESULT,
-                (true, _, _, true) => HTBOTTOMLEFT as LRESULT,
-                (_, true, _, true) => HTBOTTOMRIGHT as LRESULT,
-                (true, _, _, _) => HTLEFT as LRESULT,
-                (_, true, _, _) => HTRIGHT as LRESULT,
-                (_, _, true, _) => HTTOP as LRESULT,
-                (_, _, _, true) => HTBOTTOM as LRESULT,
-                _ => HTCAPTION as LRESULT,
-            }
-        }
-        WM_SIZING => {
-            let ptr = GetWindowLongPtrW(hw, GWLP_USERDATA) as *const PinState;
-            if !ptr.is_null() && lp != 0 {
-                let st = &*ptr;
-                let r = &mut *(lp as *mut RECT);
-                let out = ui::pin_aspect_rect(wp as u32, Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, st.src_w, st.src_h);
-                r.left = out.left;
-                r.top = out.top;
-                r.right = out.right;
-                r.bottom = out.bottom;
-            }
-            1
-        }
-        WM_MOUSEWHEEL => {
-            let ptr = GetWindowLongPtrW(hw, GWLP_USERDATA) as *const PinState;
-            if !ptr.is_null() {
-                let st = &*ptr;
-                let delta = ((wp >> 16) as u16 as i16) as i32;
-                let factor = if delta > 0 { 1.1f64 } else { 1.0 / 1.1f64 };
-                let mut wr: RECT = zeroed();
-                GetWindowRect(hw, &mut wr);
-                let (cx, cy) = ((wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2);
-                let cur_w = (wr.right - wr.left - 4).max(64) as f64;
-                let nw = (cur_w * factor).round().clamp(64.0, 3840.0) as i32;
-                let nh = ((nw as f64) * (st.src_h as f64) / (st.src_w as f64)).round().clamp(64.0, 2160.0) as i32;
-                let (ow, oh) = (nw + 4, nh + 4);
-                SetWindowPos(hw, null_mut(), cx - ow / 2, cy - oh / 2, ow, oh, SWP_NOZORDER | SWP_NOACTIVATE);
-                InvalidateRect(hw, null(), 0);
-            }
-            0
-        }
-        WM_PAINT => {
-            let mut ps: PAINTSTRUCT = zeroed();
-            let dc = BeginPaint(hw, &mut ps);
-            let mut rc: RECT = zeroed();
-            GetClientRect(hw, &mut rc);
-            let br = CreateSolidBrush(pal().accent);
-            FillRect(dc, &rc, br);
-            DeleteObject(br);
-            let ptr = GetWindowLongPtrW(hw, GWLP_USERDATA) as *const PinState;
-            if !ptr.is_null() {
-                let st = &*ptr;
-                let mem = CreateCompatibleDC(dc);
-                let old = SelectObject(mem, st.bmp);
-                SetStretchBltMode(dc, HALFTONE);
-                SetBrushOrgEx(dc, 0, 0, null_mut());
-                StretchBlt(dc, 2, 2, (rc.right - 4).max(1), (rc.bottom - 4).max(1), mem, 0, 0, st.src_w, st.src_h, SRCCOPY);
-                SelectObject(mem, old);
-                DeleteDC(mem);
-            }
-            EndPaint(hw, &ps);
-            0
-        }
-        WM_NCLBUTTONDBLCLK | WM_LBUTTONDBLCLK | WM_NCRBUTTONUP | WM_RBUTTONUP => {
-            DestroyWindow(hw);
-            0
-        }
-        WM_KEYDOWN if wp == VK_ESCAPE as usize => {
-            DestroyWindow(hw);
-            0
-        }
-        WM_NCDESTROY => {
-            let ptr = SetWindowLongPtrW(hw, GWLP_USERDATA, 0) as *mut PinState;
-            if !ptr.is_null() {
-                let st = Box::from_raw(ptr);
-                if !st.bmp.is_null() {
-                    DeleteObject(st.bmp);
-                }
-            }
-            PostQuitMessage(0);
-            0
-        }
-        _ => DefWindowProcW(hw, msg, wp, lp),
     }
 }
 
@@ -1254,7 +1110,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_MOUSEMOVE => {
-            let mut changed = false;
+            let mut changed = lens::enabled();
             let mut cursor = IDC_CROSS;
             ST.with_borrow_mut(|slot| {
                 let Some(s) = slot.as_mut() else { return };
@@ -1391,6 +1247,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 if wp == VK_RETURN as usize {
                     record(hw);
                 }
+            } else if matches!(wp as u16, VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN) {
+                lens::nudge(hw, wp as u16, ctrl, GetKeyState(VK_SHIFT as i32) < 0);
+            } else if !ctrl && wp == b'C' as usize && lens::enabled() {
+                if lens::copy_color(hw) { DestroyWindow(hw); }
             } else if ctrl && wp == b'Z' as usize {
                 handle_sel_action(hw, SelAction::Undo);
             } else if (ctrl && wp == b'C' as usize) || wp == VK_RETURN as usize {

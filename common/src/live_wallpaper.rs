@@ -71,14 +71,8 @@ impl Live {
     }
 
     fn save_to(&self, f: &std::path::Path) -> std::io::Result<()> {
-        if let Some(parent) = f.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
         // the player reads it twice a second: never a half-written one
-        let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&tmp, self.text()).and_then(|()| std::fs::rename(&tmp, f)).inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
+        crate::style::write_atomic_bytes(f, self.text().as_bytes())
     }
 
     pub fn save(&self) -> std::io::Result<()> {

@@ -6,7 +6,6 @@
 use super::*;
 use std::collections::HashSet;
 
-pub const WM_CLIPCUE: u32 = WM_APP + 12; // posted by WM_CLIPBOARDUPDATE: read the clipboard again (not inside the notification, the clipboard may still be busy)
 pub const NONE: u8 = 0;
 pub const COPY: u8 = 1;
 pub const CUT: u8 = 2;

@@ -83,7 +83,7 @@ fn fetch_manifest(base: &str, work: &Path, key: &str, transport: &impl ReleaseTr
 /// Fetches and verifies the latest signed manifest, returning its version string only when newer than `current_ver`.
 pub(crate) fn available_version(base: &str, work: &Path, key: &str, current_ver: &str, transport: &impl ReleaseTransport) -> Result<Option<String>, String> {
     let m = fetch_manifest(base, work, key, transport)?;
-    let parse = |v: &str| ver(v).ok_or_else(|| tf!("Неверная версия: {v}", "Invalid version: {v}", tw: "無法辨識版本 {v}"));
+    let parse = |v: &str| ver(v).ok_or_else(|| tf!("Неверная версия: {v}", "Invalid version: {v}", tw: "無法辨識版本 {v}", uk: "Неправильна версія: {v}"));
     Ok((parse(&m.version)? > parse(current_ver)?).then_some(m.version))
 }
 
@@ -108,7 +108,7 @@ pub(crate) fn check_release(
 ) -> Result<String, String> {
     let m = fetch_manifest(cfg.base, cfg.work, cfg.key, transport)?;
     if cfg.approved.is_some_and(|v| v != m.version) {
-        return Err(winrust_common::t!("Версия изменилась. Проверьте снова.", "Release changed. Check again.", tw: "可用的版本已變更，請重新檢查更新。").into());
+        return Err(winrust_common::t!("Версия изменилась. Проверьте снова.", "Release changed. Check again.", tw: "可用的版本已變更，請重新檢查更新。", uk: "Версія змінилася. Перевірте ще раз.").into());
     }
     // Only a newer release replaces anything: an older signed manifest is a rollback attack, an equal one would
     // overwrite a local build of the same version.
@@ -117,10 +117,10 @@ pub(crate) fn check_release(
     let recorded = fs::read_to_string(&vfile).ok().and_then(|s| ver(s.trim()));
     match version_action(&new_v, recorded.as_deref(), cfg.running_own) {
         VersionAction::Rollback => {
-            return Err(tf!("{}: релиз старше установленного, отказ", "{}: older than the installed release, refused", ja: "{}: インストール済みのリリースより古いため拒否しました", pt: "{}: mais antiga que a versão instalada, recusada", zh: "{}：比已安装的版本旧，已拒绝", es: "{}: es anterior a la versión instalada, rechazada", de: "{}: Version älter als die installierte, abgelehnt", fr: "{} : version antérieure à celle installée, mise à jour refusée", tr: "{}: kurulu sürümden eski; reddedildi", tw: "{}：版本舊於目前已安裝的發行版本，已拒絕", m.version));
+            return Err(tf!("{}: релиз старше установленного, отказ", "{}: older than the installed release, refused", ja: "{}: インストール済みのリリースより古いため拒否しました", pt: "{}: mais antiga que a versão instalada, recusada", zh: "{}：比已安装的版本旧，已拒绝", es: "{}: es anterior a la versión instalada, rechazada", de: "{}: Version älter als die installierte, abgelehnt", fr: "{} : version antérieure à celle installée, mise à jour refusée", tr: "{}: kurulu sürümden eski; reddedildi", tw: "{}：版本舊於目前已安裝的發行版本，已拒絕", uk: "{}: реліз старіший за встановлений, відмова", m.version));
         }
         VersionAction::UpToDate => {
-            return Ok(tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", es: "{}: al día", de: "{}: auf dem neuesten Stand", fr: "{} : à jour", tr: "{}: güncel", tw: "{}：已是最新版本", m.version));
+            return Ok(tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", es: "{}: al día", de: "{}: auf dem neuesten Stand", fr: "{} : à jour", tr: "{}: güncel", tw: "{}：已是最新版本", uk: "{}: усе актуально", m.version));
         }
         VersionAction::Proceed => {}
     }
@@ -145,14 +145,14 @@ pub(crate) fn check_release(
         // GitHub turns spaces in asset names into dots
         let got = transport.fetch(&format!("{}/download/{}/{}", cfg.base, m.version, name.replace(' ', ".")), &tmp).and_then(|_| {
             let b = fs::read(&tmp).map_err(|e| e.to_string())?;
-            if sha256_hex(&b) == *sha { Ok(()) } else { Err(tf!("{name}: хеш не совпадает с манифестом", "{name}: hash does not match the manifest", ja: "{name}: ハッシュがマニフェストと一致しません", pt: "{name}: o hash não corresponde ao manifesto", zh: "{name}：哈希与清单不匹配", es: "{name}: el hash no coincide con el manifiesto", de: "{name}: Hash stimmt nicht mit dem Manifest überein", fr: "{name} : le hachage ne correspond pas au manifeste", tr: "{name}: hash değeri manifestoyla uyuşmuyor", tw: "{name}：雜湊值與資訊清單不符")) }
+            if sha256_hex(&b) == *sha { Ok(()) } else { Err(tf!("{name}: хеш не совпадает с манифестом", "{name}: hash does not match the manifest", ja: "{name}: ハッシュがマニフェストと一致しません", pt: "{name}: o hash não corresponde ao manifesto", zh: "{name}：哈希与清单不匹配", es: "{name}: el hash no coincide con el manifiesto", de: "{name}: Hash stimmt nicht mit dem Manifest überein", fr: "{name} : le hachage ne correspond pas au manifeste", tr: "{name}: hash değeri manifestoyla uyuşmuyor", tw: "{name}：雜湊值與資訊清單不符", uk: "{name}: хеш не збігається з маніфестом")) }
         });
         match got.and_then(|_| apply_targets(&tmp, &stale, place_missing)) {
             Ok(()) => done.push(name.as_str()),
             Err(e) => errs.push(e),
         }
     }
-    let msg = if done.is_empty() { tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", es: "{}: al día", de: "{}: auf dem neuesten Stand", fr: "{} : à jour", tr: "{}: güncel", tw: "{}：已是最新版本", m.version) } else { tf!("{}: обновлено {}", "{}: updated {}", ja: "{}: {} を更新しました", pt: "{}: atualizado {}", zh: "{}：已更新 {}", es: "{}: actualizado {}", de: "{}: {} aktualisiert", fr: "{} : {} mis à jour", tr: "{}: {} güncellendi", tw: "{}：已更新 {}", m.version, done.join(", ")) };
+    let msg = if done.is_empty() { tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", es: "{}: al día", de: "{}: auf dem neuesten Stand", fr: "{} : à jour", tr: "{}: güncel", tw: "{}：已是最新版本", uk: "{}: усе актуально", m.version) } else { tf!("{}: обновлено {}", "{}: updated {}", ja: "{}: {} を更新しました", pt: "{}: atualizado {}", zh: "{}：已更新 {}", es: "{}: actualizado {}", de: "{}: {} aktualisiert", fr: "{} : {} mis à jour", tr: "{}: {} güncellendi", tw: "{}：已更新 {}", uk: "{}: оновлено {}", m.version, done.join(", ")) };
     if errs.is_empty() {
         fs::write(&vfile, &m.version).map_err(|e| format!("{msg}; version.txt: {e}"))?; // failed files are retried: the version is recorded only when all went through
         Ok(msg)

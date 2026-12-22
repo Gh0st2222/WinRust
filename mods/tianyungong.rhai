@@ -1,6 +1,6 @@
-// name: Tian Yun Gong Lunar Calendar 西螺天云宮萬年曆
+// name: 西螺天云宮萬年曆
 // author: eric2100
-// description: Offline Traditional Chinese lunar dates, solar terms and optional observance reminders
+// description: Offline lunar dates, solar terms, reminders and clock format previews in Traditional Chinese
 // permissions:
 
 // Calendar facts from eric2100/TianYunGong-Calendar v5.0.0 (6tail lunar_python 1.5.0).
@@ -27,7 +27,7 @@ fn two(n) {
 }
 
 fn calendar(y, m, d) {
-    if y < 1900 || y > 2200 { return ["支援 1900–2200 年", "", ""]; }
+    if y < 1900 || y > 2200 { return ["支援 1900–2200 年", "", "", ""]; }
     let row = year_data(y).split(" ");
     let left = parse_int(row[0]) + d - 1;
     for i in 1..m { left += month_length(y, i); }
@@ -58,6 +58,7 @@ fn calendar(y, m, d) {
             events.push("小寒大寒立春雨水驚蟄春分清明穀雨立夏小滿芒種夏至小暑大暑立秋處暑白露秋分寒露霜降立冬小雪大雪冬至".sub_string(i * 2, 2));
         }
     }
+    let term = if events.len() > 0 { events[0] } else { "" };
     if row[3].contains("|" + two(m) + two(d) + "|") { events.push("天赦日"); }
     if left == 0 { events.push("初一"); }
     if left == 14 { events.push("十五"); }
@@ -65,7 +66,7 @@ fn calendar(y, m, d) {
         let names = birthday(lunar_month * 100 + left + 1);
         if names != "" { events.push(names + "聖誕"); }
     }
-    [label, animal, combine(events, "、")]
+    [label, animal, combine(events, "、"), term]
 }
 
 fn for_date(date, ahead) {
@@ -88,7 +89,9 @@ fn details(day) {
 // Store settings (use the gear icon). The single-line widget is limited to 40 characters.
 // format = {日期}({曜}) {時間}  shows date, weekday and time. Use literal separators.
 // {YYYY} {YY} {民國} {民國數} {MM} {DD} {月日} {週} {星期} {ddd} {dddd}
-// {時間} = 24h, {12時} = Chinese 12h, {12EN} = English 12h, {中文時間} = Chinese units.
+// {農曆} {農曆月日} {生肖} {節氣} {提醒} {空}
+// Search for 萬年曆 to preview, toggle or reset display overrides.
+// {時間} or {24時} = 24h, {12時} = Chinese 12h, {12EN} = English 12h, {中文時間} = Chinese units.
 // seconds = 1 includes seconds. show_lunar = 0 hides lunar and event fields only.
 // Neither option changes the calendar command or background reminders.
 fn clock_line(stamp, fmt, lunar, secs) {
@@ -113,7 +116,7 @@ fn clock_line(stamp, fmt, lunar, secs) {
     let zh = hour + "時" + minute + "分";
     if secs { tail += ":" + second; zh += second + "秒"; }
     let half = ((h + 11) % 12 + 1).to_string() + tail;
-    let text = fmt.sub_string(0, 120);
+    let text = fmt;
     text.replace("{日期}", year + "/" + md);
     text.replace("{YYYY}", year);
     text.replace("{YY}", year.sub_string(2, 2));
@@ -127,28 +130,119 @@ fn clock_line(stamp, fmt, lunar, secs) {
     text.replace("{星期}", "星期" + week);
     text.replace("{ddd}", english.sub_string(0, 3));
     text.replace("{dddd}", english);
+    text.replace("{空}", "");
+    text.replace("{24時}", hour + tail);
     text.replace("{時間}", hour + tail);
     text.replace("{12時}", if h < 12 { "上午 " + half } else { "下午 " + half });
     text.replace("{12EN}", if h < 12 { half + " AM" } else { half + " PM" });
     text.replace("{中文時間}", zh);
-    let day = if lunar { for_date(stamp.sub_string(0, 10), false) } else { ["","",""] };
-    text.replace("{農曆}", day[0]);
+    let day = if lunar { for_date(stamp.sub_string(0, 10), false) } else { ["","","",""] };
+    let label = day[0];
+    let estimate = label.starts_with("推算 ");
+    if estimate { label = label.sub_string(3); }
+    text.replace("{農曆}", label);
+    text.replace("{農曆月日}", if day[1] == "" { label } else { label.sub_string(3) });
+    text.replace("{節氣}", day[3]);
     text.replace("{生肖}", day[1]);
     text.replace("{提醒}", day[2]);
     text.trim();
+    if text.starts_with("·") { text = text.sub_string(1); text.trim(); }
     if text.ends_with("·") { text = text.sub_string(0, text.len() - 1); text.trim(); }
+    if estimate && text != "" { text = "推算 " + text; }
     if text == "" { text = year + "/" + md + " " + hour + tail; }
     if text.len() > 40 { text.sub_string(0, 39) + "…" } else { text }
 }
 
-widget "農曆" 1.sec {
-    let fmt = setting("format", "{農曆} · {提醒}");
-    clock_line(now(), fmt, setting("show_lunar", "1") != "0", setting("seconds", "0") == "1")
+// The gear file remains the baseline. Only these three overrides are stored
+// in the mod's memory, separately from the reminder de-duplication keys.
+fn clock_options() {
+    let fmt = setting("format", "{農曆} · {提醒}").sub_string(0, 120);
+    fmt.trim();
+    if fmt == "" { fmt = "{日期} {時間}"; }
+    let lunar = setting("show_lunar", "1") != "0";
+    let secs = setting("seconds", "0") == "1";
+    // Empty fields follow the settings file. Order: hours, seconds, lunar.
+    let quick = load("quick_display", "").split("|");
+    if quick.len() != 3 { quick = ["", "", ""]; }
+    if quick[1] != "" { secs = quick[1] == "1"; }
+    if quick[2] != "" { lunar = quick[2] == "1"; }
+
+    let has_time = false;
+    let half = false;
+    for token in ["{時間}", "{24時}", "{12時}", "{12EN}", "{中文時間}"] {
+        if fmt.contains(token) {
+            has_time = true;
+            if token == "{12時}" || token == "{12EN}" { half = true; }
+            if quick[0] != "" {
+                fmt.replace(token, if quick[0] == "12" { "{12時}" } else { "{24時}" });
+            }
+        }
+    }
+    if quick[0] != "" { half = quick[0] == "12"; }
+    // A lunar-only widget needs a visible clock when the user requests time.
+    if !has_time && (quick[0] != "" || quick[1] != "") {
+        fmt = (if half { "{12時} " } else { "{24時} " }) + fmt;
+    }
+    let has_lunar = fmt.contains("{農曆}") || fmt.contains("{農曆月日}") ||
+        fmt.contains("{生肖}") || fmt.contains("{節氣}") || fmt.contains("{提醒}");
+    if quick[2] == "1" && !has_lunar { fmt += " {農曆}"; }
+    [fmt, lunar && (has_lunar || quick[2] == "1"), secs, half, quick]
 }
 
-command "Tian Yun Gong 西螺天云宮萬年曆" {
+fn display_line() {
+    let opt = clock_options();
+    clock_line(now(), opt[0], opt[1], opt[2])
+}
+
+fn toggle_display(field) {
+    let opt = clock_options();
+    let quick = opt[4];
+    if field == "hours" { quick[0] = if opt[3] { "24" } else { "12" }; }
+    if field == "seconds" { quick[1] = if opt[2] { "0" } else { "1" }; }
+    if field == "lunar" { quick[2] = if opt[1] { "0" } else { "1" }; }
+    save("quick_display", quick[0] + "|" + quick[1] + "|" + quick[2]);
+    say("萬年曆顯示", display_line());
+}
+
+widget "農曆" 1.sec {
+    display_line()
+}
+
+command "西螺天云宮萬年曆" {
     let date = today();
     say("西螺天云宮萬年曆", date + "\n" + details(for_date(date, false)) + "\n\n明日\n" + details(for_date(date, true)));
+}
+
+command "萬年曆：切換 12／24 小時制" {
+    toggle_display("hours");
+}
+
+command "萬年曆：切換秒數" {
+    toggle_display("seconds");
+}
+
+command "萬年曆：切換農曆" {
+    toggle_display("lunar");
+}
+
+command "萬年曆：還原顯示設定" {
+    save("quick_display", "");
+    say("已還原模組設定檔的顯示格式", display_line());
+}
+
+command "萬年曆：格式預覽" {
+    let opt = clock_options();
+    say("萬年曆格式預覽", display_line() + "\n\n目前格式\n" + opt[0] +
+        "\n\n秒數：" + (if opt[2] { "顯示" } else { "隱藏" }) +
+        "　農曆與節氣：" + (if opt[1] { "顯示" } else { "隱藏" }));
+}
+
+command "萬年曆：使用說明" {
+    say("西螺天云宮萬年曆", "在搜尋列輸入「萬年曆」，可切換小時制、秒數和農曆，或預覽格式。\n\n" +
+        "在模組商店按齒輪，自訂設定檔。例如：\nformat = {日期}({曜}) {時間} {農曆月日} · {節氣}\nseconds = 1\nshow_lunar = 1\n" +
+        "1 表示顯示，0 表示隱藏。工作列最多顯示 40 個字。\n\n" +
+        "快捷切換會保留到下次使用。選「還原顯示設定」可改回設定檔的格式，不影響提醒。\n" +
+        "當天提醒用 same_day，前一天用 day_before。請填 24 小時制時間，例如 08:00，留空可關閉。");
 }
 
 every 30.sec {

@@ -2,14 +2,27 @@
 //! icon moves it into the folder, and a host window for Wallpaper Engine (it draws behind the icons).
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
-use std::{cell::Cell, collections::{HashMap, HashSet}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}};
 use windows_sys::Win32::Graphics::Gdi::{FillRect, HDC, ScreenToClient};
 
 pub const SPAWN_WORKERW: u32 = 0x052C; // what wallpaper apps send to "Progman" to get a window behind the icons
 
+struct DragItem {
+    cell: (i32, i32),
+    icon: (i32, i32),
+    sys_idx: i32,
+}
+
+struct DragPreview {
+    grid: Grid,
+    items: Vec<DragItem>,
+    taken: HashSet<(i32, i32)>,
+}
+
 thread_local! {
     static DRAG_FROM: Cell<Option<(i32, i32)>> = const { Cell::new(None) }; // our own icon drag: where it started (list coords)
     static DROP_AT: Cell<Option<(i32, i32)>> = const { Cell::new(None) }; // ...and where it was dropped (screen coords)
+    static PREVIEW: RefCell<Option<DragPreview>> = const { RefCell::new(None) };
     static WORKERW: Cell<isize> = const { Cell::new(0) };
 }
 
@@ -146,6 +159,17 @@ impl Grid {
     }
 }
 
+/// Assign target cells in selection order. This one function drives both the live drag preview and the final drop,
+/// so the painted positions and the committed positions cannot diverge.
+fn placed_targets(grid: &Grid, cells: &[(i32, i32)], dx: i32, dy: i32, taken: &mut HashSet<(i32, i32)>) -> Vec<(i32, i32)> {
+    cells.iter().map(|&(x, y)| {
+        let c = grid.cell((x + dx, y + dy)).filter(|c| !taken.contains(c))
+            .unwrap_or_else(|| grid.free(taken, Some(grid.nearest((x + dx, y + dy)))));
+        taken.insert(c);
+        c
+    }).collect()
+}
+
 /// Fills the (non-virtual) desktop list with `n` rows and puts every icon on its saved cell, new ones on free cells.
 pub fn fill(list: HWND, n: usize) {
     layouts::on_first_fill(list);
@@ -187,12 +211,109 @@ pub fn relayout(list: HWND) {
 
 // ---------- moving icons ----------
 
+/// Original icon top-left in list coordinates for a row (the same rectangle desk_alpha paints).
+fn icon_top_left(list: HWND, row: usize, px: i32) -> (i32, i32) {
+    let mut ri: RECT = unsafe { std::mem::zeroed() };
+    ri.left = LVIR_ICON as i32;
+    if put(list, LVM_GETITEMRECT, row, &mut ri as *mut _ as isize) != 0 && ri.right > ri.left {
+        ((ri.left + ri.right) / 2 - px / 2, (ri.top + ri.bottom - px) / 2)
+    } else {
+        let (x, y) = pos(list, row);
+        let o = origin();
+        (x + o.0 + inset(list), y + o.1)
+    }
+}
+
+pub(super) fn hide_preview_ghost(list: HWND) {
+    if !list.is_null() { unsafe { desk_alpha::set_drag_ghost(list, None); } }
+}
+
+fn clear_preview(list: HWND) {
+    PREVIEW.with_borrow_mut(|p| { p.take(); });
+    hide_preview_ghost(list);
+}
+
+/// Snapshot the selection and its cell positions at drag start. The target preview and the drop use this same
+/// snapshot, so whatever cells are shown are exactly the cells committed on release.
+pub fn drag_preview_begin(list: HWND) {
+    if DRAG_FROM.get().is_none() { return; }
+    let px = ui::sc(desk_metrics::desktop_metrics(desktop_scale()).0).max(1);
+    let grid = Grid::of(list);
+    let n = put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
+    let (mut selected, mut rows) = (HashSet::new(), Vec::new());
+    let mut i = -1isize;
+    loop {
+        i = put(list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+        if i < 0 { break; }
+        if let Ok(row) = usize::try_from(i) {
+            selected.insert(row);
+            rows.push(row);
+        }
+    }
+    let taken = (0..n).filter(|i| !selected.contains(i)).filter_map(|i| grid.cell(pos(list, i))).collect();
+    let items = rows.into_iter().map(|row| DragItem {
+        cell: pos(list, row),
+        icon: icon_top_left(list, row, px),
+        sys_idx: row_icon(row),
+    }).collect();
+    PREVIEW.with_borrow_mut(|p| *p = Some(DragPreview { grid, items, taken }));
+}
+
+/// Recompute the snapped target cells from the pointer and paint ghost icons exactly there.
+pub fn drag_update_preview() {
+    let mut cursor: POINT = unsafe { std::mem::zeroed() };
+    unsafe { GetCursorPos(&mut cursor); }
+    drag_update_preview_at((cursor.x, cursor.y));
+}
+
+/// Same as above with the screen point supplied by IDropTarget::DragOver, which is the authoritative drag position.
+pub(super) fn drag_update_preview_at(at: (i32, i32)) {
+    if PREVIEW.with_borrow(|p| p.is_none()) { return; }
+    let list = ST.with_borrow(|st| st.list);
+    if list.is_null() { return; }
+    let Some(from) = DRAG_FROM.get() else { return; };
+    let mut pt = POINT { x: at.0, y: at.1 };
+    unsafe { ScreenToClient(list, &mut pt); }
+    let mut ht: LVHITTESTINFO = unsafe { std::mem::zeroed() };
+    ht.pt = pt;
+    let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+    if tgt >= 0 {
+        let is_selected = (put(list, LVM_GETITEMSTATE, tgt as usize, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
+        if !is_selected {
+            let target = ST.with_borrow(|st| st.rows.get(tgt as usize).is_some_and(|r| !r.hdr && (r.dir || r.name == BIN || sh::takes_files(Path::new(&r.name)))));
+            if target { hide_preview_ghost(list); return; }
+        }
+    }
+    let ghost = PREVIEW.with_borrow(|p| {
+        let p = p.as_ref()?;
+        let (dx, dy) = (pt.x - from.0, pt.y - from.1);
+        let mut taken = p.taken.clone();
+        let cells: Vec<(i32, i32)> = p.items.iter().map(|item| item.cell).collect();
+        let targets = placed_targets(&p.grid, &cells, dx, dy, &mut taken);
+        let mut icons = Vec::with_capacity(p.items.len());
+        for (item, cell) in p.items.iter().zip(targets) {
+            let target = p.grid.at(cell);
+            let x = item.icon.0 + (target.0 - item.cell.0);
+            let y = item.icon.1 + (target.1 - item.cell.1);
+            if item.sys_idx >= 0 {
+                icons.push(desk_alpha::DragGhostIcon { sys_idx: item.sys_idx, x, y });
+            }
+        }
+        Some(desk_alpha::DragGhost { icons })
+    });
+    let ghost = ghost.filter(|g| !g.icons.is_empty());
+    unsafe { desk_alpha::set_drag_ghost(list, ghost); }
+}
+
 /// Our own drag of desktop icons starts (`from` in list coordinates).
-pub fn drag_start(from: (i32, i32)) { DRAG_FROM.set(Some(from)); DROP_AT.set(None); }
+pub fn drag_start(from: (i32, i32)) {
+    DRAG_FROM.set(Some(from));
+    DROP_AT.set(None);
+    PREVIEW.with_borrow_mut(|p| { p.take(); });
+}
 /// Moves icons that OLE cannot drag: waits for the button, then places them.
 pub fn drag_icon(h: HWND, list: HWND) {
-    let first = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-    let sys_idx = usize::try_from(first).map_or(-1, row_icon);
+    drag_preview_begin(list);
     unsafe {
         SetCapture(h as _);
         let mut m: MSG = std::mem::zeroed();
@@ -201,15 +322,10 @@ pub fn drag_icon(h: HWND, list: HWND) {
             if m.message == WM_LBUTTONUP { dropped = true; break; }
             // Esc or a right click calls the drag off, as in OLE's own drags
             if m.message == WM_RBUTTONDOWN || (m.message == WM_KEYDOWN && m.wParam == 0x1B) { break; }
-            if m.message == WM_MOUSEMOVE && sys_idx >= 0 {
-                let mut pt: POINT = std::mem::zeroed();
-                GetCursorPos(&mut pt); ScreenToClient(list, &mut pt);
-                desk_alpha::set_drag_ghost(list, Some((sys_idx, pt.x, pt.y)));
-            }
+            if m.message == WM_MOUSEMOVE { drag_update_preview(); }
             DispatchMessageW(&m);
         }
         ReleaseCapture();
-        desk_alpha::set_drag_ghost(list, None);
         if !dropped { DRAG_FROM.set(None); }
     }
     drag_end(h, list);
@@ -229,7 +345,9 @@ pub fn dropped_here(at: (i32, i32)) { DROP_AT.set(Some(at)); }
 /// After the drag: on a folder icon (not one of the dragged) the selection moves into that folder; anywhere else the
 /// icons move by the drag distance, snapped to the grid, each to the nearest free cell. true = handled here.
 pub fn drag_end(h: HWND, list: HWND) -> bool {
-    let Some(from) = DRAG_FROM.take() else { return false };
+    let from = DRAG_FROM.take();
+    clear_preview(list);
+    let Some(from) = from else { return false };
     // normally our drop target recorded where it ended; over a live wallpaper OLE never reaches it (the wallpaper window of
     // another process is under the pointer), so then: the pointer is over our desktop window = the drop was on the desktop
     let at = DROP_AT.take().or_else(|| unsafe {
@@ -289,18 +407,19 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
             return true;
         }
     }
+    let before = snapshot(list).0;
     let g = Grid::of(list);
     let n = put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
     let mut taken: HashSet<(i32, i32)> = (0..n).filter(|i| !sel.contains(i)).filter_map(|i| g.cell(pos(list, i))).collect();
     let (dx, dy) = (pt.x - from.0, pt.y - from.1);
-    for &i in &sel {
-        let (x, y) = pos(list, i);
-        // taken, or off every monitor: the nearest free cell
-        let c = g.cell((x + dx, y + dy)).filter(|c| !taken.contains(c)).unwrap_or_else(|| g.free(&taken, Some(g.nearest((x + dx, y + dy)))));
-        taken.insert(c);
-        set_pos(list, i, g.at(c));
+    let cells: Vec<(i32, i32)> = sel.iter().map(|&i| pos(list, i)).collect();
+    let targets = placed_targets(&g, &cells, dx, dy, &mut taken);
+    for (&i, cell) in sel.iter().zip(targets) {
+        set_pos(list, i, g.at(cell));
     }
     save(list);
+    let after = snapshot(list).0;
+    super::undo::record_layout(before, after);
     unsafe { desk_alpha::request_render(list) };
     true
 }

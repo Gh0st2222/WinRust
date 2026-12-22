@@ -55,11 +55,8 @@ pub fn set_hidden(key: &str, hidden: bool) -> io::Result<()> {
     let f = file().ok_or(io::ErrorKind::NotFound)?;
     match with(&list(), key, hidden) {
         s if s.is_empty() => std::fs::remove_file(f).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
-        s => {
-            // topbar reads the file once a second: it must see the old list or the new one, never a half-written one
-            let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
-            std::fs::write(&tmp, s).and_then(|()| std::fs::rename(&tmp, &f)).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
-        }
+        // topbar reads the file once a second: it must see the old list or the new one, never a half-written one
+        s => crate::style::write_atomic_bytes(&f, s.as_bytes()),
     }
 }
 

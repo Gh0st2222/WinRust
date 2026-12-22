@@ -126,17 +126,17 @@ unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
     add(BACK,"BUTTON","←",button);
     add(UP,"BUTTON","↑",button);
     let edit = WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL as u32;
-    let search=t!("Поиск","Search",ja:"検索",pt:"Pesquisar",zh:"搜索",tw:"搜尋");
-    let filename=t!("Имя файла","File name",ja:"ファイル名",pt:"Nome do arquivo",zh:"文件名",tw:"檔案名稱");
+    let search=t!("Поиск","Search",ja:"検索",pt:"Pesquisar",zh:"搜索",tw:"搜尋", uk: "Пошук");
+    let filename=t!("Имя файла","File name",ja:"ファイル名",pt:"Nome do arquivo",zh:"文件名",tw:"檔案名稱", uk: "Ім'я файлу");
     add(LOCATION,"EDIT","",edit);
     let query = add(QUERY,"EDIT","",edit);
     SendMessageW(query,EM_SETCUEBANNER,1,w(search).as_ptr() as _);
     for (i,label) in [
-        t!("Главная","Home",ja:"ホーム",pt:"Início",zh:"主页",tw:"首頁"),
-        t!("Рабочий стол","Desktop",ja:"デスクトップ",pt:"Área de trabalho",zh:"桌面",tw:"桌面"),
-        t!("Загрузки","Downloads",ja:"ダウンロード",pt:"Downloads",zh:"下载",tw:"下載"),
-        t!("Документы","Documents",ja:"ドキュメント",pt:"Documentos",zh:"文档",tw:"文件"),
-        t!("Изображения","Pictures",ja:"画像",pt:"Imagens",zh:"图片",tw:"圖片"),
+        t!("Главная","Home",ja:"ホーム",pt:"Início",zh:"主页",tw:"首頁", uk: "Головна"),
+        t!("Рабочий стол","Desktop",ja:"デスクトップ",pt:"Área de trabalho",zh:"桌面",tw:"桌面", uk: "Робочий стіл"),
+        t!("Загрузки","Downloads",ja:"ダウンロード",pt:"Downloads",zh:"下载",tw:"下載", uk: "Завантаження"),
+        t!("Документы","Documents",ja:"ドキュメント",pt:"Documentos",zh:"文档",tw:"文件", uk: "Документи"),
+        t!("Изображения","Pictures",ja:"画像",pt:"Imagens",zh:"图片",tw:"圖片", uk: "Зображення"),
     ].into_iter().enumerate() { add(PLACE+i as i32,"BUTTON",label,button); }
     let list=add(LIST,"LISTBOX","",WS_TABSTOP|WS_VSCROLL|WS_BORDER|(LBS_NODATA|LBS_OWNERDRAWFIXED|LBS_NOINTEGRALHEIGHT|LBS_NOTIFY) as u32);
     SendMessageW(list,LB_SETITEMHEIGHT,0,v.px(30) as _);
@@ -146,9 +146,9 @@ unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
     let types=add(TYPES,"COMBOBOX","",WS_VSCROLL|WS_TABSTOP|CBS_DROPDOWNLIST as u32);
     for &(label,_) in filters { SendMessageW(types,CB_ADDSTRING,0,w(label).as_ptr() as _); }
     SendMessageW(types,CB_SETCURSEL,0,0);
-    add(IDOK,"BUTTON",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开",tw:"開啟"),button);
-    add(IDCANCEL,"BUTTON",t!("Отмена","Cancel",ja:"キャンセル",pt:"Cancelar",zh:"取消",tw:"取消"),button);
-    add(NATIVE,"BUTTON",t!("Диалог Windows","Windows dialog",ja:"Windows ダイアログ",pt:"Diálogo do Windows",zh:"Windows 对话框",tw:"Windows 對話方塊"),button);
+    add(IDOK,"BUTTON",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开",tw:"開啟", uk: "Відкрити"),button);
+    add(IDCANCEL,"BUTTON",t!("Отмена","Cancel",ja:"キャンセル",pt:"Cancelar",zh:"取消",tw:"取消", uk: "Скасувати"),button);
+    add(NATIVE,"BUTTON",t!("Диалог Windows","Windows dialog",ja:"Windows ダイアログ",pt:"Diálogo do Windows",zh:"Windows 对话框",tw:"Windows 對話方塊", uk: "Діалог Windows"),button);
     for id in [NAME,QUERY,LOCATION] {
         SendDlgItemMessageW(h,id,EM_SETMARGINS,(EC_LEFTMARGIN|EC_RIGHTMARGIN) as usize,(v.px(7)*0x10001) as _);
     }
@@ -212,7 +212,7 @@ unsafe fn refresh(h: HWND,v:&View,filters:&[(&str,&str)]) {
     SendMessageW(list,LB_SETCURSEL,usize::MAX,0);
     SendMessageW(list,LB_SETCOUNT,count,0);
     InvalidateRect(list,null(),1);
-    SetDlgItemTextW(h,STATUS,w(&format!("{}  ·  {count}",t!("Элементы","Items",ja:"項目",pt:"Itens",zh:"项目",tw:"項目"))).as_ptr());
+    SetDlgItemTextW(h,STATUS,w(&format!("{}  ·  {count}",t!("Элементы","Items",ja:"項目",pt:"Itens",zh:"项目",tw:"項目", uk: "Елементи"))).as_ptr());
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -242,7 +242,7 @@ unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], host:HWN
     let set=|id,s:&str| { SetDlgItemTextW(h,id,w(s).as_ptr()); };
     let load=|path:PathBuf,accept:bool| {
         if path.as_os_str().is_empty() { return false; }
-        set(STATUS,t!("Загрузка…","Loading…",ja:"読み込み中…",pt:"Carregando…",zh:"加载中…",tw:"載入中…"));
+        set(STATUS,t!("Загрузка…","Loading…",ja:"読み込み中…",pt:"Carregando…",zh:"加载中…",tw:"載入中…", uk: "Завантаження…"));
         EnableWindow(control(LIST),0);
         reader.request(path,accept)
     };
@@ -291,7 +291,7 @@ unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], host:HWN
                 listing::Result::Failed=>{
                     if current.as_os_str().is_empty() { return Choice::Windows; }
                     set(LOCATION,&current.to_string_lossy());
-                    set(STATUS,t!("Файл или папка недоступны","File or folder unavailable",ja:"ファイルまたはフォルダーが利用できません",pt:"Arquivo ou pasta indisponível",zh:"文件或文件夹不可用",tw:"檔案或資料夾無法使用"));
+                    set(STATUS,t!("Файл или папка недоступны","File or folder unavailable",ja:"ファイルまたはフォルダーが利用できません",pt:"Arquivo ou pasta indisponível",zh:"文件或文件夹不可用",tw:"檔案或資料夾無法使用", uk: "Файл або тека недоступні"));
                 }
             }
             back=false;
@@ -409,7 +409,7 @@ pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> C
         let dpi=owner_dpi(owner);
         let width=(860*dpi/96).min(r.right-r.left);
         let height=(570*dpi/96).min(r.bottom-r.top);
-        let title=format!("{}  ·  WinRust Explorer",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开",tw:"開啟"));
+        let title=format!("{}  ·  WinRust Explorer",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开",tw:"開啟", uk: "Відкрити"));
         // Cross-process ownership attaches the input queues. Keep the host free
         // to process its hide request and its own validation messages.
         let (parent,host)=if external { (null_mut(),owner) } else { (owner,null_mut()) };

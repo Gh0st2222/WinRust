@@ -189,6 +189,18 @@ fn is_remote_desktop_window(class: &str, exe_file: &str) -> bool {
     ) || file.starts_with("qemu-system-")
 }
 
+/// A key while a remote desktop client is in front, once the client's own hook has seen it: (is Win still held alone, open
+/// Start now). `taken` = the client kept the key for the remote PC. One it leaves (Parsec outside immersive mode, a windowed
+/// mstsc) would open Windows' own Start here, so ours opens in its place.
+fn remote_win(taken: bool, win: bool, down: bool, repeat: bool, alone: bool) -> (bool, bool) {
+    match (taken, win, down) {
+        (true, ..) => (false, false),
+        (_, true, true) => (alone || !repeat, false),
+        (_, true, false) => (false, alone),
+        _ => (alone && !down, false),
+    }
+}
+
 /// Updates `REMOTE_FG` and `SENDINPUT_BLOCKED` on the UI thread so `kb_hook` never queries process or window state.
 pub(super) unsafe fn update_remote_fg(fg: HWND) {
     init_synth();
@@ -257,15 +269,15 @@ fn switch_desktop(target: usize, with_win: bool) {
 pub(crate) unsafe fn desktops_menu(x: i32) {
     let (cur, count) = desktops().map_or((0, 1), |(c, n)| (c, n.clamp(1, 9)));
     let mut items: Vec<fly::MItem> = (0..count)
-        .map(|i| fly::MItem::new(tf!("Рабочий стол {}", "Desktop {}", ja: "デスクトップ {}", pt: "Área de trabalho {}", zh: "桌面 {}", es: "Escritorio {}", de: "Desktop {}", fr: "Bureau {}", tr: "Masaüstü {}", tw: "桌面 {}", ko: "데스크톱 {}", i + 1)).on(i == cur))
+        .map(|i| fly::MItem::new(tf!("Рабочий стол {}", "Desktop {}", ja: "デスクトップ {}", pt: "Área de trabalho {}", zh: "桌面 {}", es: "Escritorio {}", de: "Desktop {}", fr: "Bureau {}", tr: "Masaüstü {}", tw: "桌面 {}", ko: "데스크톱 {}", uk: "Робочий стіл {}", i + 1)).on(i == cur))
         .collect();
-    items.push(fly::MItem::new(t!("Новый рабочий стол", "New desktop", ja: "新しいデスクトップ", pt: "Nova área de trabalho", zh: "新建桌面", es: "Nuevo escritorio", de: "Neuer Desktop", fr: "Nouveau bureau", tr: "Yeni masaüstü", tw: "新增桌面", ko: "새 데스크톱")).hint("Ctrl+Win+D").sep());
+    items.push(fly::MItem::new(t!("Новый рабочий стол", "New desktop", ja: "新しいデスクトップ", pt: "Nova área de trabalho", zh: "新建桌面", es: "Nuevo escritorio", de: "Neuer Desktop", fr: "Nouveau bureau", tr: "Yeni masaüstü", tw: "新增桌面", ko: "새 데스크톱", uk: "Новий робочий стіл")).hint("Ctrl+Win+D").sep());
     if count > 1 {
-        items.push(fly::MItem::new(t!("Закрыть этот рабочий стол", "Close this desktop", ja: "このデスクトップを閉じる", pt: "Fechar esta área de trabalho", zh: "关闭此桌面", es: "Cerrar este escritorio", de: "Diesen Desktop schließen", fr: "Fermer ce bureau", tr: "Bu masaüstünü kapat", tw: "關閉此桌面", ko: "이 데스크톱 닫기")).hint("Ctrl+Win+F4"));
+        items.push(fly::MItem::new(t!("Закрыть этот рабочий стол", "Close this desktop", ja: "このデスクトップを閉じる", pt: "Fechar esta área de trabalho", zh: "关闭此桌面", es: "Cerrar este escritorio", de: "Diesen Desktop schließen", fr: "Fermer ce bureau", tr: "Bu masaüstünü kapat", tw: "關閉此桌面", ko: "이 데스크톱 닫기", uk: "Закрити цей робочий стіл")).hint("Ctrl+Win+F4"));
     }
-    items.push(fly::MItem::new(t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas", zh: "任务视图", es: "Vista de tareas", de: "Aktive Anwendungen", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기")).hint("Win+Tab").sep());
-    let title = t!("Рабочие столы", "Desktops", ja: "デスクトップ", pt: "Áreas de trabalho", zh: "桌面", es: "Escritorios", de: "Desktops", fr: "Bureaux", tr: "Masaüstleri", tw: "桌面", ko: "데스크톱");
-    let sub = t!("Колесо мыши на кнопке тоже переключает", "The mouse wheel on the button switches too", ja: "ボタン上のホイールでも切り替え", pt: "A roda do mouse no botão também alterna", zh: "在按钮上滚动滚轮也可切换", es: "La rueda del ratón en el botón también cambia", de: "Das Mausrad auf der Schaltfläche wechselt auch", fr: "La molette sur le bouton change aussi de bureau", tr: "Düğme üzerinde fare tekerleği de geçiş yapar", tw: "在按鈕上捲動滾輪也可切換", ko: "버튼 위에서 마우스 휠로도 전환");
+    items.push(fly::MItem::new(t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas", zh: "任务视图", es: "Vista de tareas", de: "Aktive Anwendungen", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기", uk: "Подання завдань")).hint("Win+Tab").sep());
+    let title = t!("Рабочие столы", "Desktops", ja: "デスクトップ", pt: "Áreas de trabalho", zh: "桌面", es: "Escritorios", de: "Desktops", fr: "Bureaux", tr: "Masaüstleri", tw: "桌面", ko: "데스크톱", uk: "Робочі столи");
+    let sub = t!("Колесо мыши на кнопке тоже переключает", "The mouse wheel on the button switches too", ja: "ボタン上のホイールでも切り替え", pt: "A roda do mouse no botão também alterna", zh: "在按钮上滚动滚轮也可切换", es: "La rueda del ratón en el botón también cambia", de: "Das Mausrad auf der Schaltfläche wechselt auch", fr: "La molette sur le bouton change aussi de bureau", tr: "Düğme üzerinde fare tekerleği de geçiş yapar", tw: "在按鈕上捲動滾輪也可切換", ko: "버튼 위에서 마우스 휠로도 전환", uk: "Коліщатко миші на кнопці також перемикає");
     fly::menu(x, Some((null_mut(), "\u{E7C4}", title.to_string(), sub.to_string())), items, move |i| match i {
         i if i < count => step_desktops(i as isize - cur as isize),
         i if i == count => keys(&[VK_CONTROL, VK_LWIN, b'D' as u16]),
@@ -304,6 +316,21 @@ pub(crate) unsafe fn run_box() {
     PostMessageW(h, WM_HOTKEY, 2, 0); // id 2: Run mode (1 is its Alt+Space)
 }
 
+fn lock_pressed(held: &AtomicBool, down: bool) -> bool {
+    !held.swap(down, Relaxed) && down
+}
+
+#[test]
+fn lock_key_repeat_and_release_do_not_retrigger() {
+    let num = AtomicBool::new(false);
+    let caps = AtomicBool::new(false);
+    assert!(lock_pressed(&num, true));
+    assert!(!lock_pressed(&num, true));
+    assert!(lock_pressed(&caps, true));
+    assert!(!lock_pressed(&num, false));
+    assert!(lock_pressed(&num, true));
+}
+
 /// Win key on its own opens our Start. Runs on its own thread so a busy bar can never stall the system keyboard.
 pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if n >= 0 {
@@ -314,14 +341,12 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             WIN_ALONE.store(false, Relaxed); // Win+something: letting Win go must not open Start
             return 1;
         }
-        // the island shows Caps Lock and the volume the moment the key goes down (the keys do their work as ever)
-        if k.vkCode == VK_CAPITAL as u32 {
-            static HELD: AtomicBool = AtomicBool::new(false); // a held key repeats, but switches only once
-            if !down0 {
-                HELD.store(false, Relaxed);
-            } else if !HELD.swap(true, Relaxed) {
-                island::keys(1);
-            }
+        // Auto-repeat must not flash a second state. The two locks are independent.
+        if matches!(k.vkCode as u16, VK_CAPITAL | VK_NUMLOCK) {
+            static CAPS: AtomicBool = AtomicBool::new(false);
+            static NUM: AtomicBool = AtomicBool::new(false);
+            let held = if k.vkCode == VK_NUMLOCK as u32 { &NUM } else { &CAPS };
+            if lock_pressed(held, down0) { island::keys(k.vkCode as usize); }
         } else if down0 && [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE].iter().any(|&vk| k.vkCode == vk as u32) {
             island::keys(0);
         }
@@ -379,13 +404,18 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 WIN_ALONE.store(false, Relaxed); // Win+L release goes to the Secure Desktop
             }
         } else if !matches!(k.vkCode as u16, VK_LWIN | VK_RWIN) && down0 && k.flags & LLKHF_INJECTED == 0 {
-            // a lost release leaves Win held: typing G then opened the Game Bar (#308)
+            // a lost release leaves Win held: typing G then opened the Game Bar (#308). Win+V's panel steals the keyboard
+            // while Win is mid-release and can leave it held the same way: swallow the key that catches the stuck state, so
+            // it is not read as a Win+shortcut (typing e opened Explorer, Win+E) while the release lands.
             let sys = (GetAsyncKeyState(VK_LWIN as i32) < 0) as u8 | ((GetAsyncKeyState(VK_RWIN as i32) < 0) as u8) << 1;
             let stuck = stuck_win(next_win, sys);
-            for (bit, vk) in [(1, VK_LWIN), (2, VK_RWIN)] {
-                if stuck & bit != 0 {
-                    queue_release(vk, true);
+            if stuck != 0 {
+                for (bit, vk) in [(1, VK_LWIN), (2, VK_RWIN)] {
+                    if stuck & bit != 0 {
+                        queue_release(vk, true);
+                    }
                 }
+                return 1;
             }
         }
         if k.flags & LLKHF_INJECTED == 0 {
@@ -404,10 +434,33 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     return 1;
                 }
             }
-            // Let remote desktop / VM clients handle Win, Win+<key>, and Alt+Tab themselves (#771).
+            // Let remote desktop / VM clients handle Win, Win+<key>, and Alt+Tab themselves (#771). A lone Win the client does
+            // not take opens our Start instead of Windows' own.
             if REMOTE_FG.load(Relaxed) && !SWITCHING.load(Relaxed) {
-                WIN_ALONE.store(false, Relaxed);
-                return CallNextHookEx(null_mut(), n, w, l);
+                let r = CallNextHookEx(null_mut(), n, w, l);
+                let win = matches!(k.vkCode as u16, VK_LWIN | VK_RWIN);
+                let (alone, start) = remote_win(r != 0, win, down0, next_win == prev_win, WIN_ALONE.load(Relaxed));
+                WIN_ALONE.store(alone, Relaxed);
+                if start && queue_release(k.vkCode as u16, true) {
+                    note_suppress(true);
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0);
+                    return 1;
+                }
+                return r;
+            }
+            // The clipboard panel is WS_EX_NOACTIVATE: it never owns the focus, so its navigation keys
+            // must be routed here instead of arriving as WM_KEYDOWN. Eat them so the window behind it
+            // (Start's search box, an input field) does not act on the same press.
+            if down0
+                && crate::hist::is_open()
+                && GetAsyncKeyState(VK_LWIN as i32) >= 0
+                && GetAsyncKeyState(VK_RWIN as i32) >= 0
+                && GetAsyncKeyState(VK_CONTROL as i32) >= 0
+                && GetAsyncKeyState(VK_MENU as i32) >= 0
+                && matches!(k.vkCode as u16, VK_UP | VK_DOWN | VK_RETURN | VK_DELETE | VK_ESCAPE)
+            {
+                crate::hist::forward_key(k.vkCode as u16);
+                return 1;
             }
             // Win+Shift+S is our own region clipper (also under Explorer); without explorer nobody opens the screen
             // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here
@@ -454,6 +507,17 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 return 1;
             }
             // Win+Shift+R: record the screen, or end the recording
+            if opt(Opt::NoSnip) == 0 {
+                for (action, command) in [(Action::BarPinClipboard, 6), (Action::BarPinsVisible, 7), (Action::BarPinsPass, 8)] {
+                    if is(action) {
+                        if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+                            eat_win();
+                            PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 8, command);
+                        }
+                        return 1;
+                    }
+                }
+            }
             if crate::snip::records(opt(Opt::NoSnip) != 0, sc::cached(Action::BarRecord), cur, k.vkCode) {
                 if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
                     eat_win();
@@ -785,7 +849,7 @@ fn matches_emoji_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32, explore
 
 #[cfg(test)]
 mod tests {
-    use super::{arm_suppress, index_in, is_remote_desktop_window, should_probe_win, stuck_win, touchpad_search_tap, win_down_after};
+    use super::{arm_suppress, index_in, is_remote_desktop_window, remote_win, should_probe_win, stuck_win, touchpad_search_tap, win_down_after};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_RWIN};
 
     #[test]
@@ -820,6 +884,25 @@ mod tests {
         assert!(!should_probe_win(true, true, true));
         assert!(should_probe_win(true, false, false));
         assert!(should_probe_win(false, true, false));
+    }
+
+    #[test]
+    fn a_win_key_the_remote_client_leaves_opens_our_start() {
+        // feeds (taken by the client, Win, down, auto-repeat) events and says whether Start opened
+        let run = |keys: &[(bool, bool, bool, bool)]| {
+            keys.iter().fold((false, false), |(alone, opened), &(taken, win, down, repeat)| {
+                let (alone, start) = remote_win(taken, win, down, repeat, alone);
+                (alone, opened || start)
+            }).1
+        };
+        let (down, held, up) = ((false, true, true, false), (false, true, true, true), (false, true, false, false));
+        assert!(run(&[down, up]));
+        assert!(run(&[down, held, held, up]));
+        assert!(!run(&[(true, true, true, false), (true, true, false, false)]), "the client took Win");
+        assert!(!run(&[(true, true, true, false), up]), "the client took only the press");
+        assert!(!run(&[down, (false, false, true, false), (false, false, false, false), up]), "Win+key");
+        assert!(!run(&[down, (false, false, true, false), held, up]), "a repeat after Win+key");
+        assert!(!run(&[up]), "Win was pressed before the client came to the front");
     }
 
     #[test]

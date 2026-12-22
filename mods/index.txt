@@ -7,4 +7,4 @@ pomodoro.rhai | Pomodoro timer | Focus and break timer widget on the top bar wit
 window-snap.rhai | Window snapper | Global hotkeys to snap the active window left, right, or full screen | Resolutefemi
 media-widget.rhai | Media controller | Media playback hotkeys and quick commands for play/pause, next, previous, and mute | Resolutefemi
 snippets.rhai | Text snippets | Expands ;date, ;time, and ;sig into formatted text anywhere you type | Resolutefemi
-tianyungong.rhai | Tian Yun Gong Lunar Calendar 西螺天云宮萬年曆 | Offline Traditional Chinese lunar dates, solar terms and optional observance reminders | eric2100
+tianyungong.rhai | 西螺天云宮萬年曆 | Offline lunar dates, solar terms, reminders and clock format previews in Traditional Chinese | eric2100

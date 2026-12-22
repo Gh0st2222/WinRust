@@ -69,7 +69,7 @@ fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
                     ja: "競合: 「{}」({}) で使用中",
                     pt: "Conflito: já usado por \"{}\" ({})",
                     zh: "冲突：已被「{}」({}) 占用",
-                    tw: "衝突：已被「{}」({}) 使用",
+                    tw: "衝突：已被「{}」({}) 使用", uk: "Конфлікт: уже зайнято дією «{}» ({})",
                     other.label(),
                     other.tool().name()
                 ),
@@ -90,7 +90,7 @@ fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
                     ja: "保存しました: {} -> {}",
                     pt: "Salvo: {} -> {}",
                     zh: "已保存：{} -> {}",
-                    tw: "已儲存：{} -> {}",
+                    tw: "已儲存：{} -> {}", uk: "Збережено: {} -> {}",
                     act.label(),
                     s.display()
                 ),
@@ -105,9 +105,9 @@ fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
 
 unsafe fn show_row_menu(hwnd: HWND, act: Action, x: i32, y: i32) {
     let m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, 1, wide(t!("Изменить клавишу", "Change shortcut", ja: "ショートカットを変更", pt: "Alterar atalho", zh: "修改快捷键", tw: "變更快速鍵")).as_ptr());
-    AppendMenuW(m, MF_STRING, 2, wide(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用快捷键", tw: "停用")).as_ptr());
-    AppendMenuW(m, MF_STRING, 3, wide(t!("Сбросить по умолчанию", "Reset to default", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认", tw: "重設為預設值")).as_ptr());
+    AppendMenuW(m, MF_STRING, 1, wide(t!("Изменить клавишу", "Change shortcut", ja: "ショートカットを変更", pt: "Alterar atalho", zh: "修改快捷键", tw: "變更快速鍵", uk: "Змінити сполучення клавіш")).as_ptr());
+    AppendMenuW(m, MF_STRING, 2, wide(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用快捷键", tw: "停用", uk: "Вимкнути")).as_ptr());
+    AppendMenuW(m, MF_STRING, 3, wide(t!("Сбросить по умолчанию", "Reset to default", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认", tw: "重設為預設值", uk: "Скинути до типових")).as_ptr());
     let mut pt = POINT { x, y };
     ClientToScreen(hwnd, &mut pt);
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
@@ -138,13 +138,23 @@ unsafe fn record_key(hwnd: HWND, act: Action, vk: u32) {
     let s = Shortcut::new(mods, vk);
     if act.global() && !s.valid_global() {
         APP.with_borrow_mut(|a| {
-            a.status = Some((t!("Глобальной клавише нужен модификатор (Win / Ctrl / Alt / Shift)", "A global shortcut needs Win, Ctrl, Alt or Shift", ja: "グローバルショートカットには Win / Ctrl / Alt / Shift が必要です", pt: "Um atalho global precisa de Win, Ctrl, Alt ou Shift", zh: "全局快捷键需要包含 Win / Ctrl / Alt / Shift 修饰键", tw: "全域快速鍵必須包含修飾鍵（Win / Ctrl / Alt / Shift）").into(), true));
+            a.status = Some((t!("Глобальной клавише нужен модификатор (Win / Ctrl / Alt / Shift)", "A global shortcut needs Win, Ctrl, Alt or Shift", ja: "グローバルショートカットには Win / Ctrl / Alt / Shift が必要です", pt: "Um atalho global precisa de Win, Ctrl, Alt ou Shift", zh: "全局快捷键需要包含 Win / Ctrl / Alt / Shift 修饰键", tw: "全域快速鍵必須包含修飾鍵（Win / Ctrl / Alt / Shift）", uk: "Глобальній клавіші потрібен модифікатор (Win / Ctrl / Alt / Shift)").into(), true));
         });
         InvalidateRect(hwnd, null(), 0);
         return;
     }
     stop_recording();
     apply_shortcut(hwnd, act, s);
+}
+
+unsafe fn scroll_list(hwnd: HWND, position: impl FnOnce(i32, i32) -> i32) {
+    let mut rc: RECT = zeroed();
+    GetClientRect(hwnd, &mut rc);
+    APP.with_borrow_mut(|a| {
+        let (page, limit) = scroll_bounds(&visible_items(a), (rc.bottom as f64 * 96.0 / a.dpi as f64).round() as i32);
+        a.scroll = position(a.scroll, page).clamp(0, limit);
+    });
+    InvalidateRect(hwnd, null(), 0);
 }
 
 unsafe fn reload_state(hwnd: HWND) {
@@ -175,6 +185,10 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
     match msg {
         WM_PAINT => {
             paint(hwnd);
+            0
+        }
+        WM_SIZE => {
+            InvalidateRect(hwnd, null(), 0);
             0
         }
         WM_ERASEBKGND => 1,
@@ -258,14 +272,24 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         }
         WM_MOUSEWHEEL => {
             let d = ((wp >> 16) as i16) as i32;
-            let mut rc: RECT = zeroed();
-            GetClientRect(hwnd, &mut rc);
-            APP.with_borrow_mut(|a| {
-                let ch_log = (rc.bottom as f64 * 96.0 / a.dpi as f64).round() as i32;
-                let m = max_scroll(&visible_items(a), ch_log);
-                a.scroll = (a.scroll - d / 3).clamp(0, m);
-            });
-            InvalidateRect(hwnd, null(), 0);
+            scroll_list(hwnd, |pos, _| pos - d / 3);
+            0
+        }
+        WM_VSCROLL => {
+            match (wp & 0xffff) as i32 {
+                SB_LINEUP => scroll_list(hwnd, |pos, _| pos - ROW_H),
+                SB_LINEDOWN => scroll_list(hwnd, |pos, _| pos + ROW_H),
+                SB_PAGEUP => scroll_list(hwnd, |pos, page| pos - page),
+                SB_PAGEDOWN => scroll_list(hwnd, |pos, page| pos + page),
+                SB_TOP => scroll_list(hwnd, |_, _| 0),
+                SB_BOTTOM => scroll_list(hwnd, |_, _| i32::MAX),
+                SB_THUMBTRACK | SB_THUMBPOSITION => {
+                    // The complete list fits the 16-bit position carried by both notifications.
+                    const { assert!(sc::ALL.len() * ROW_H as usize + TOOLS.len() * GROUP_H as usize <= u16::MAX as usize) };
+                    scroll_list(hwnd, |_, _| i32::from((wp >> 16) as u16));
+                }
+                _ => {}
+            }
             0
         }
         winrust_common::touch::WM_GESTURENOTIFY => {
@@ -276,14 +300,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             let dpi = APP.with_borrow(|a| a.dpi.max(96) as u32);
             if let Some(dy) = winrust_common::touch::vertical_pan_logical(hwnd, lp, dpi) {
                 if dy != 0 {
-                    let mut rc: RECT = zeroed();
-                    GetClientRect(hwnd, &mut rc);
-                    APP.with_borrow_mut(|a| {
-                        let ch_log = (rc.bottom as f64 * 96.0 / a.dpi as f64).round() as i32;
-                        let m = max_scroll(&visible_items(a), ch_log);
-                        a.scroll = a.scroll.saturating_add(dy).clamp(0, m);
-                    });
-                    InvalidateRect(hwnd, null(), 0);
+                    scroll_list(hwnd, |pos, _| pos.saturating_add(dy));
                 }
                 0
             } else {
@@ -370,7 +387,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                         APP.with_borrow_mut(|a| {
                             a.table = t;
                             a.status = Some(match res {
-                                Ok(()) => (t!("Горячие клавиши сброшены", "Shortcuts reset to defaults", ja: "ショートカットを既定に戻しました", pt: "Atalhos restaurados para o padrão", zh: "已恢复默认快捷键", tw: "已將快速鍵重設為預設值").into(), false),
+                                Ok(()) => (t!("Горячие клавиши сброшены", "Shortcuts reset to defaults", ja: "ショートカットを既定に戻しました", pt: "Atalhos restaurados para o padrão", zh: "已恢复默认快捷键", tw: "已將快速鍵重設為預設值", uk: "Гарячі клавіші скинуто").into(), false),
                                 Err(e) => (e, true),
                             });
                         });
@@ -470,8 +487,6 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 set_search_focus(hwnd, true);
                 return 0;
             }
-            let mut rc: RECT = zeroed();
-            GetClientRect(hwnd, &mut rc);
             match wp as u16 {
                 VK_ESCAPE => {
                     let (focused, had_query) = APP.with_borrow_mut(|a| {
@@ -497,14 +512,9 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     }
                     0
                 }
-                VK_NEXT | VK_PRIOR => {
-                    let dir = if wp as u16 == VK_NEXT { 1 } else { -1 };
-                    APP.with_borrow_mut(|a| {
-                        let ch_log = (rc.bottom as f64 * 96.0 / a.dpi as f64).round() as i32;
-                        let m = max_scroll(&visible_items(a), ch_log);
-                        a.scroll = (a.scroll + dir * 220).clamp(0, m);
-                    });
-                    InvalidateRect(hwnd, null(), 0);
+                VK_NEXT | VK_PRIOR | VK_UP | VK_DOWN => {
+                    let delta = match wp as u16 { VK_UP => -ROW_H, VK_DOWN => ROW_H, VK_PRIOR => -220, _ => 220 };
+                    scroll_list(hwnd, |pos, _| pos + delta);
                     0
                 }
                 _ => DefWindowProcW(hwnd, msg, wp, lp),

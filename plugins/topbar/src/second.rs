@@ -210,10 +210,20 @@ pub unsafe fn others() -> Vec<[i32; 4]> {
     monitors().into_iter().map(|(m, ..)| m).collect()
 }
 
-/// Every monitor but the main bar's one and its current work area, for the drift check in main.
-pub(crate) unsafe fn work_areas() -> Vec<([i32; 4], [i32; 4])> {
-    if !enabled() { return Vec::new(); }
-    with_bar()
+/// The monitors that show one of Explorer's own taskbars (visible): their work area is Explorer's to reserve.
+unsafe fn taskbar_monitors() -> Vec<[i32; 4]> {
+    tray().into_iter().filter(|&t| !t.is_null() && IsWindowVisible(t) != 0).filter_map(|t| {
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        (GetMonitorInfoW(MonitorFromWindow(t, MONITOR_DEFAULTTONEAREST), &mut mi) != 0).then_some([mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom])
+    }).collect()
+}
+
+/// Monitors other than the bar's own that get no WinRust bar and no visible Explorer taskbar, with their current work
+/// area. Their work area must be the whole monitor: a stale smaller area would shrink their maximized windows.
+unsafe fn free_work_areas(barred: &[[i32; 4]]) -> Vec<([i32; 4], [i32; 4])> {
+    let taskbars = taskbar_monitors();
+    monitors().into_iter().map(|(m, w, _)| (m, w)).filter(|(m, _)| workarea::free_monitor(*m, barred, &taskbars)).collect()
 }
 
 /// The other monitors that get a bar: all but the displays without a taskbar. (monitor rect, current work area)
@@ -251,13 +261,18 @@ fn height() -> i32 {
 /// `primary` is the primary monitor's (reserved, current) work area, `None` when it could not be read.
 pub(crate) unsafe fn drifted(primary: Option<([i32; 4], [i32; 4])>) -> bool {
     let autohide = i18n::style::autohide();
-    let others: Vec<([i32; 4], [i32; 4], i32)> = work_areas()
+    let bar_list = if enabled() { with_bar() } else { Vec::new() };
+    let barred: Vec<[i32; 4]> = bar_list.iter().map(|&(m, _)| m).collect();
+    let mut others: Vec<([i32; 4], [i32; 4], i32)> = bar_list
         .into_iter()
         .map(|(m, w)| {
             let strip = if autohide { 0 } else { let b = real_bar(m); b[3] - b[1] };
             (m, w, strip)
         })
         .collect();
+    for (m, w) in free_work_areas(&barred) {
+        others.push((m, w, 0)); // whole monitor: nothing reserves a strip there
+    }
     workarea::drifted(primary, &others, at_top())
 }
 
@@ -291,6 +306,11 @@ pub(crate) unsafe fn sync() {
         let strip = if i18n::style::autohide() { 0 } else { b[3] - b[1] };
         set_work_area(rect(work(m, strip, at_top())));
         InvalidateRect(w, null(), 0);
+    }
+    // Monitors without a WinRust bar and without a visible Explorer taskbar (the primary with the main bar on another
+    // monitor and "A bar on every monitor" off, or a display set to have no taskbar): give them their whole area back.
+    for (m, _) in free_work_areas(&want) {
+        set_work_area(rect(m));
     }
     update(BAR.load(Relaxed) as HWND);
 }
@@ -356,13 +376,6 @@ fn row(w: i32, n: i32, gap: i32, min: i32, max: i32, side: i32, left: bool) -> (
     let bw = ((room + gap) / n - gap).clamp(min, max);
     let used = n * (bw + gap) - gap;
     (if left { gap } else { ((w - used) / 2).min(w - side - gap - used).max(gap) }, bw)
-}
-
-/// (smallest, largest compact, largest labeled) button width in never-combine mode: the main bar's (`buttons::layout`),
-/// so both follow the chosen bar size.
-fn limits() -> (i32, i32, i32) {
-    let s = i18n::style::bar_size() as usize % 4;
-    (sc(16), sc(44 + [-6, 0, 8, -12][s] + crate::spacing_delta()), sc(160 + [-12, 0, 20, -24][s]))
 }
 
 /// The right group of a bar: the tray (the chevron, then `icons` cells `cell` px wide) and the clock (`clock_w` px), either
@@ -494,7 +507,7 @@ unsafe fn choose(hwnd: HWND) {
     let keys = kept(&kept_file(), monitor);
     let all: Vec<(String, String)> = TAPPS.with_borrow(|t| t.iter().filter(|x| !x.hidden).map(|x| (x.key.clone(), x.tip.lines().next().unwrap_or("").trim().to_string())).collect());
     let items = all.iter().map(|(key, tip)| fly::MItem::new(if tip.is_empty() { key.clone() } else { tip.clone() }).on(keys.contains(key))).collect();
-    let head = (null_mut(), "\u{E7F4}", t!("Значки на этом мониторе", "Icons on this monitor", ja: "このモニターのアイコン", pt: "Ícones neste monitor", zh: "此显示器上的图标", es: "Iconos en este monitor", de: "Symbole auf diesem Monitor", fr: "Icônes sur cet écran", tr: "Bu ekrandaki simgeler", tw: "此顯示器上的圖示").to_string(), t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıkla", tw: "按一下以顯示或隱藏").to_string());
+    let head = (null_mut(), "\u{E7F4}", t!("Значки на этом мониторе", "Icons on this monitor", ja: "このモニターのアイコン", pt: "Ícones neste monitor", zh: "此显示器上的图标", es: "Iconos en este monitor", de: "Symbole auf diesem Monitor", fr: "Icônes sur cet écran", tr: "Bu ekrandaki simgeler", tw: "此顯示器上的圖示", uk: "Значки на цьому моніторі").to_string(), t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıkla", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати").to_string());
     let mut b: RECT = zeroed();
     GetWindowRect(hwnd, &mut b);
     fly::menu((b.left + b.right) / 2, Some(head), items, move |i| {
@@ -554,7 +567,7 @@ unsafe fn slots(width: i32, list: &[usize], side: i32) -> Vec<(i32, i32)> {
         return Vec::new();
     }
     let gap = sc(BTN_GAP);
-    if !crate::uncombine() {
+    if !crate::uncombine() && !crate::win7() {
         return row_slots(width, list.len(), gap, sc(16), sc(BTN_W + crate::spacing_delta()), side, i18n::style::align_left());
     }
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;
@@ -566,7 +579,7 @@ unsafe fn slots(width: i32, list: &[usize], side: i32) -> Vec<(i32, i32)> {
     let labeled_n = labeled.iter().filter(|&&on| on).count() as i32;
     let compact_n = labeled.len() as i32 - labeled_n;
     let avail = (width - side - 2 * gap).max(1);
-    let (icon_min, icon_max, label_max) = limits();
+    let (icon_min, icon_max, label_max) = bar_button_limits(); // the main bar's, so both follow the style and bar size
     let (bw, lw) = crate::compute_widths(avail, gap, compact_n, labeled_n, icon_min, icon_max, label_max, false);
     let row_w = compact_n * bw + labeled_n * lw + (labeled.len() as i32 - 1).max(0) * gap;
     let right_limit = width - side - gap - row_w;
@@ -624,35 +637,41 @@ unsafe fn paint(hwnd: HWND) {
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, _, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
-    fill(dc, cr, pal().bg, 0);
-    let edge = if at_top() { cr.bottom - 1 } else { 0 };
-    fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, pal().line, 0);
+    let p = pal();
+    if crate::win7() {
+        crate::paint::aero_layer(dc, cr); // the same aero pane as the main bar's, hairline included
+    } else {
+        fill(dc, cr, p.bg, 0);
+        let edge = if at_top() { cr.bottom - 1 } else { 0 };
+        fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, p.line, 0);
+    }
     let bg = background(bits, cr.right, cr.bottom);
 
-    let (top, bot) = (sc(4), cr.bottom - sc(4));
+    let (top, bot) = (bar_btn_inset(), cr.bottom - bar_btn_inset());
     let mid = (top + bot) / 2;
     let hot = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
     let fg = GetForegroundWindow();
     let list = shown(hwnd);
     let (side, kept) = right(hwnd);
     let slots = slots(cr.right, &list, side.width());
+    let rad = bar_btn_rad();
     BTNS.with_borrow(|btns| {
         for (slot, &i) in list.iter().enumerate() {
             let Some(b) = btns.get(i) else { continue };
             let (x, bw) = slots[slot];
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
             let away = crate::opt(crate::Opt::OwnMonitor) != 0 && b.mon == 0;
-            let labeled = crate::uncombine() && i > 0 && !away && !b.wins.is_empty() && bw > sc(60);
+            let labeled = (crate::uncombine() || crate::win7()) && i > 0 && !away && !b.wins.is_empty() && bw > sc(60);
             let act = !away && b.wins.contains(&fg);
             let att = !act && flash_phase() && flashing_in(&b.wins);
             if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
+                fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
             } else if act {
-                fill(dc, r, mix(pal().active, pal().accent, 0.12), sc(8));
+                fill(dc, r, mix(pal().active, pal().accent, 0.12), rad);
             } else if hot == i as i32 {
-                fill(dc, r, pal().hover, sc(8));
+                fill(dc, r, pal().hover, rad);
             } else if labeled {
-                fill(dc, r, mix(pal().bg, pal().text, 0.05), sc(8));
+                fill(dc, r, mix(pal().bg, pal().text, 0.05), rad);
             }
             if i == 0 {
                 crate::paint::start_logo(dc, r, 0.0, 0.0);
@@ -666,20 +685,21 @@ unsafe fn paint(hwnd: HWND) {
             let ic = crisp_icon(b, ic);
             if labeled {
                 let isz = icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12)));
-                let ix = x + sc(8);
+                let (pl, gl) = bar_label_pad();
+                let ix = x + pl;
                 task_icon(dc, ic, ix, mid - isz / 2 - sc(1), isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
-                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
+                text(dc, &b.title, RECT { left: ix + isz + gl, top, right: x + bw - pl, bottom: bot - sc(2) }, tc, DT_LEFT);
                 let pw = if act { sc(24) } else { sc(8) };
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
-                app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, col, act || att, false);
+                app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - bar_mark_gap(), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, col, act || att, false);
             } else {
-                let isz = icon_px().min(bw - sc(6));
+                let isz = bar_compact_icon().min(bw - sc(6));
                 task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - sc(2), isz, att, &b.wins);
                 if !away && !b.wins.is_empty() {
                     let pw = if act { sc(18) } else { sc(6) };
-                    app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, if act || att { pal().accent } else { pal().dim }, act || att, false);
+                    app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - bar_mark_gap(), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, if act || att { pal().accent } else { pal().dim }, act || att, false);
                 }
             }
         }
@@ -691,7 +711,7 @@ unsafe fn paint(hwnd: HWND) {
             RECT { left, top, right: left + side.cell, bottom: bot }
         };
         if hot == CHEV {
-            fill(dc, cell(0), pal().hover, sc(8));
+            fill(dc, cell(0), tray::hover::color(), sc(8));
         }
         text(dc, if at_top() { "⌄" } else { "⌃" }, cell(0), pal().dim, DT_CENTER);
         let size = sc(crate::tray::tray_px());
@@ -699,10 +719,11 @@ unsafe fn paint(hwnd: HWND) {
             for (k, &i) in kept.iter().enumerate() {
                 let Some(app) = t.get(i) else { continue };
                 if hot == TAPP + k as i32 {
-                    fill(dc, cell(k + 1), pal().hover, sc(8));
+                    fill(dc, cell(k + 1), tray::hover::color(), sc(8));
                 }
                 let bounds = tray_icon_bounds(cr, &side, k, size);
                 icon_contrast::draw(dc, bounds.left, bounds.top, app.icon, size);
+                tray_attention(dc, i, bounds.left, bounds.top, size);
             }
         });
     }
@@ -710,7 +731,7 @@ unsafe fn paint(hwnd: HWND) {
     if side.clock {
         let cb = RECT { left: cr.right - side.clock_w, top, right: cr.right - sc(6), bottom: bot };
         if hot == CLOCK {
-            fill(dc, cb, pal().hover, sc(8));
+            fill(dc, cb, tray::hover::color(), sc(8));
         }
         let (tm, dt) = clock_texts();
         SelectObject(dc, f_bold);
@@ -817,6 +838,9 @@ unsafe fn right_click(hwnd: HWND, x: i32) {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let x = (lp & 0xffff) as i16 as i32;
+    if matches!(msg, WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN | WM_DESTROY) {
+        tray::hover::leave(hwnd);
+    }
     if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) { drop_target::bar_press(msg == WM_LBUTTONDOWN); } // a held click of our own is no file drag
     // the pointer's x is in this bar's real pixels: the buttons are looked up at its monitor's own scale
     let over = || at_monitor(hwnd, || hit(hwnd, x));
@@ -846,6 +870,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             TrackMouseEvent(&mut tme);
             let now = (hwnd, over());
             if HOT.replace(now) != now {
+                tray::hover::leave(hwnd);
+                if (TAPP..TAPP + 64).contains(&now.1) {
+                    tray::hover::start(hwnd, icons(hwnd).get((now.1 - TAPP) as usize).copied(), NONE);
+                } else if matches!(now.1, CLOCK | CHEV) {
+                    tray::hover::start(hwnd, None, if now.1 == CHEV { TAPP } else { CLOCK });
+                }
                 InvalidateRect(hwnd, null(), 0);
             }
         }

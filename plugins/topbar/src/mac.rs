@@ -882,7 +882,7 @@ pub(crate) unsafe fn real_name(exe: &str, w: HWND, pin_id: &str) -> String {
     match found {
         Some(n) => n,
         None if low.is_empty() || is_host(exe) => String::new(),
-        None if low.ends_with("\\explorer.exe") => t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器", tw: "檔案總管").into(),
+        None if low.ends_with("\\explorer.exe") => t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器", tw: "檔案總管", uk: "Провідник").into(),
         None => app_name(exe),
     }
 }
@@ -904,7 +904,7 @@ unsafe fn button_app(i: usize) -> Option<(String, HWND, String, String)> {
 /// The name label of dock button `i`: the app's name (not a window title, as on a Mac).
 pub(crate) unsafe fn label(i: i32) -> String {
     if i == 0 {
-        return t!("Пуск", "Start", ja: "スタート", pt: "Iniciar", zh: "开始", tw: "開始").into();
+        return t!("Пуск", "Start", ja: "スタート", pt: "Iniciar", zh: "开始", tw: "開始", uk: "Пуск").into();
     }
     let Some((exe, w, pin_id, stem)) = button_app(i as usize) else { return String::new() };
     let name = real_name(&exe, w, &pin_id);
@@ -969,7 +969,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         field(dc, r, hv(SEARCH, hot == SEARCH) + press_t(SEARCH), (r.bottom - r.top) / 2);
         magnifier(dc, (r.left + sc(19)) as f32, mid as f32, sc(13) as f32, ink, 0.6);
         SelectObject(dc, f_txt);
-        text(dc, t!("Поиск", "Search", ja: "検索", pt: "Pesquisar", zh: "搜索", tw: "搜尋"), RECT { left: r.left + sc(34), right: r.right - sc(10), ..r }, pal().dim, DT_LEFT);
+        text(dc, t!("Поиск", "Search", ja: "検索", pt: "Pesquisar", zh: "搜索", tw: "搜尋", uk: "Пошук"), RECT { left: r.left + sc(34), right: r.right - sc(10), ..r }, pal().dim, DT_LEFT);
     }
     if n > 1 {
         divider(dc, apps_x0() - divider_room() / 2, h);
@@ -1001,7 +1001,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let att = !act && flash_phase() && flashing_in(&b.wins);
             wash(dc, tile(x, l.bw), if act { 0.13 } else { 0.0 } + lit(k, hot == k), sc(9));
             let s = (app_rest * (0.7 + 0.3 * appear(key))).round();
-            let lift = hop(key, !b.wins.is_empty(), att) * sc(4) as f32;
+            let lift = hop(key, !b.wins.is_empty(), att && attention_mode() == attention::Mode::Blink) * sc(4) as f32;
             let ic = match b.pin {
                 Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)),
                 None => b.icon,
@@ -1042,12 +1042,13 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let (i, ti) = (k + 1, &t[ix]);
             let x = l.apps.0 + tray::tray_slot(k, has_chevron) as i32 * sc(24);
             wash(dc, cell(x, sc(24)), lit(TAPP + i as i32, hot == TAPP + i as i32), sc(8));
-            if !ti.icon.is_null() && (!tray_flashing(ix) || flash_phase()) {
+            if !ti.icon.is_null() {
                 let size = sc(tray::tray_px());
                 let (dx, dy) = (x + (sc(24) - size) / 2, mid - size / 2);
                 if !draw_icon_temp(dc, ti.icon, dx as f32, dy as f32, size as f32) {
                     DrawIconEx(dc, dx, dy, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
                 }
+                tray_attention(dc, ix, dx, dy, size);
             }
         }
     });
@@ -1084,7 +1085,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             windows_sys::Win32::Graphics::GdiPlus::GdipDrawPath(g, pen, o);
             GdipDeletePen(pen);
             GdipDeletePath(o);
-            let col = if ac { GOOD } else if pct <= 15 { BAD } else { ink };
+            let col = battery_color(pct, ac, SAVER.load(Relaxed), ink);
             let fw = ((bw - sc(4)) as f32 * pct as f32 / 100.0).max(sc(2) as f32);
             let f = round_path(x as f32 + sc(2) as f32, by as f32 + sc(2) as f32, fw, (bh - sc(4)) as f32, sc(1) as f32 + 0.5);
             let mut br: *mut GpSolidFill = null_mut();

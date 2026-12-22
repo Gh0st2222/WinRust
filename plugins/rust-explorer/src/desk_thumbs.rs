@@ -5,9 +5,9 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use std::{cell::RefCell, collections::HashMap, ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr, sync::{Arc, Mutex, OnceLock, mpsc::{Sender, channel}}};
-use windows::{core::PCWSTR, Win32::{Foundation::{HWND, LPARAM, SIZE, WPARAM}, System::Com::{COINIT_MULTITHREADED, CoInitializeEx}, UI::{Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY}, WindowsAndMessaging::PostMessageW}}};
+use windows::{core::PCWSTR, Win32::{Foundation::SIZE, System::Com::{COINIT_MULTITHREADED, CoInitializeEx}, UI::{Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY}}}};
 use windows_sys::Win32::{Graphics::{Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HGDIOBJ, GetObjectW, SRCCOPY, SelectObject}, GdiPlus::{GdipCreateBitmapFromScan0, GdipDisposeImage, GpBitmap, GpImage}}, UI::WindowsAndMessaging::{GA_ROOT, GetAncestor}};
-use crate::{GEN, WM_DESTHUMB, desk_alpha, desk_icons::PX_PARGB, w};
+use crate::{desk_alpha, desk_icons::PX_PARGB, w, wm};
 
 const THREADS: usize = 2; // a desktop has a handful of files: two loaders finish them quickly without starving the UI
 
@@ -61,12 +61,12 @@ pub(crate) unsafe fn ensure(list: *mut c_void, path: &Path, px: i32) {
     });
     if !need { return; }
     let main = GetAncestor(list, GA_ROOT) as isize;
-    let _ = loader().send(Job { era: GEN.load(std::sync::atomic::Ordering::Relaxed), px, path: path.to_path_buf(), main });
+    let _ = loader().send(Job { era: wm::LISTING.current(), px, path: path.to_path_buf(), main });
 }
 
 /// Applies a worker result on the UI thread and repaints the desktop when a picture has arrived.
 pub(crate) unsafe fn on_result(list: *mut c_void, res: ThumbResult) {
-    if res.era != GEN.load(std::sync::atomic::Ordering::Relaxed) { return; }
+    if !wm::LISTING.is_live(res.era) { return; }
     let ThumbResult { px, path, buf, .. } = res;
     let applied = CACHE.with_borrow_mut(|m| {
         if !matches!(m.get(&path), Some(Entry::Loading { px: p }) if *p == px) { return false; }
@@ -97,12 +97,9 @@ fn loader() -> &'static Sender<Job> {
                 loop {
                     let next = rx.lock().map(|r| r.recv());
                     let Ok(Ok(Job { era, px, path, main })) = next else { break };
-                    if era != GEN.load(std::sync::atomic::Ordering::Relaxed) { continue; }
+                    if !wm::LISTING.is_live(era) { continue; }
                     let buf = thumbnail(&path, px);
-                    let res = Box::into_raw(Box::new(ThumbResult { era, px, path, buf })) as usize;
-                    if PostMessageW(Some(HWND(main as *mut c_void)), WM_DESTHUMB, WPARAM(res), LPARAM(0)).is_err() {
-                        drop(Box::from_raw(res as *mut ThumbResult));
-                    }
+                    let _ = wm::DESTHUMB.post(main, ThumbResult { era, px, path, buf });
                 }
             });
         }

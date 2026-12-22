@@ -164,9 +164,9 @@ pub(crate) fn content_height(items: &[Item]) -> i32 {
     items.iter().map(item_height).sum()
 }
 
-pub(crate) fn max_scroll(items: &[Item], ch_logical: i32) -> i32 {
-    let view = (ch_logical - HEAD_H - FOOT_H - 16).max(0);
-    (content_height(items) - view).max(0)
+pub(crate) fn scroll_bounds(items: &[Item], ch_logical: i32) -> (i32, i32) {
+    let page = (ch_logical - HEAD_H - FOOT_H - 16).max(1);
+    (page, (content_height(items) - page).max(0))
 }
 
 pub(crate) fn customized_count(t: &Table, tool: Option<Tool>) -> usize {
@@ -307,7 +307,8 @@ mod tests {
         a.nav = Some(Tool::WizTree);
         let items = visible_items(&a);
         assert_eq!(items.len(), 3);
-        assert_eq!(max_scroll(&items, 640), 0);
+        assert_eq!(scroll_bounds(&items, 640).1, 0);
+        assert_eq!(scroll_bounds(&items, HEAD_H + FOOT_H + 16 + ROW_H), (ROW_H, 2 * ROW_H));
         assert!(matches!(hit_test(&a, 960, 640, SIDE_W + 40, HEAD_H + 20), Some(Hit::Row(Action::DiskUp))));
         assert!(matches!(hit_test(&a, 960, 640, 40, 24), Some(Hit::Search)));
 

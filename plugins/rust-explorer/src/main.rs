@@ -29,6 +29,7 @@ mod handlers;
 use handlers::*;
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
+mod in_use;
 mod progress; // the Windows 11 style file-operation dialog: percentage, speed, remaining time, Pause / Resume and Cancel
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
 mod classic; // the desktop hands Explorer's own folder windows (explorer.exe /select) over to us (#342)
@@ -64,6 +65,8 @@ mod clipcue; // the cue on files waiting on the clipboard: cut = dimmed icon, co
 mod share;
 mod thumbq; // which picture is made next: the rows on screen first
 mod viewmode;
+mod wm;
+use wm::{WM_DESKCHANGED, WM_DESTHUMB, WM_DIRSIZE, WM_GO, WM_JOB, WM_LABEL_FULL, WM_LOOK, WM_NAV, WM_NET, WM_RENAMED, WM_RETRY, WM_SEARCH, WM_SELECT, WM_TAB, WM_TAB_DRAG, WM_TAB_DRAG_LEAVE, WM_TAB_MOVE, WM_THUMB};
 use places::*;
 use desktop::*;
 use listing::*;
@@ -117,9 +120,6 @@ fn thumb_icon(himl: isize, sys: i32) -> Option<i32> {
     };
     (i >= 0).then(|| { THUMB_ICONS.with_borrow_mut(|m| { m.insert(sys, i); }); i })
 }
-const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(era, row, HBITMAP)>
-static GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // bumped on every new listing; stale thumbnails are dropped
-const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
 static EDIT_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static LABEL_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0); // the rename box (only one exists at a time)
 
@@ -168,23 +168,7 @@ static SORT_COL: AtomicUsize = AtomicUsize::new(0); // 0 name, 1 size, 2 modifie
 static SORT_ASC: AtomicBool = AtomicBool::new(true);
 static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false); // Ctrl+H
 static NAV: AtomicBool = AtomicBool::new(false); // loading from the back / forward trail: do not record it again
-const WM_NAV: u32 = WM_APP + 3; // wp: 1 back, 2 forward, 3 properties, 4 up, 5 address bar (sent from the message loop for Alt+key)
-const WM_DESKCHANGED: u32 = WM_APP + 9; // something appeared or vanished on the desktop
-const WM_DIRSIZE: u32 = WM_APP + 7; // folder-size worker -> UI: wp = Box<(era, folder name, time, bytes)> (#147)
-const WM_SELECT: u32 = WM_APP + 8; // wp = Box<String>: the row to select once the window is up (started with /select)
-const WM_TAB: u32 = WM_APP + 10; // wp = Box<String>: "folder\0file to select" from another rust-explorer that gave way to this window
-const WM_RETRY: u32 = WM_APP + 11; // a rename refused for bad characters: explain and reopen its editor (#683)
-const WM_RENAMED: u32 = WM_APP + 13; // rename finished: wp = Box<(row, name)>: show the new name where the row stands
-const WM_SEARCH: u32 = WM_APP + 14; // background local/network search worker -> UI: wp = Box<finding::SearchStep>
 const TAB_MAGIC: usize = 0x5258_5441; // WM_COPYDATA's dwData for it
-const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<jobs::JobDone> (the error and optional undo record)
-const WM_LABEL_FULL: u32 = WM_APP + 40; // rename box in the thumbnail view: lp = Box<(Vec<u16>, usize)> whole name + stem length
-const WM_NET: u32 = WM_APP + 41; // network share login worker -> UI: wp = Box<(path, reached)> (#23)
-const WM_LOOK: u32 = WM_APP + 46; // pictures are missing on screen: tell thumbq.rs which rows those are (wp: one of them)
-const WM_DESTHUMB: u32 = WM_APP + 42; // desktop thumbnail worker -> UI: wp = Box<desk_thumbs::ThumbResult> (#1109)
-const WM_TAB_DRAG: u32 = WM_APP + 43; // a tab dragged from another explorer is over this window: wp = screen x, lp = screen y; result = insert slot + 1, or 0
-const WM_TAB_DRAG_LEAVE: u32 = WM_APP + 44; // that drag left this window
-const WM_TAB_MOVE: u32 = WM_APP + 45; // wp = Box<(slot, folder)>: the tab dropped here becomes a tab of this window
 const TAB_MOVE_MAGIC: usize = 0x5258_544D; // WM_COPYDATA's dwData for the folder of a moved tab: "slot\0folder"
 
 fn row(name: String, m: Option<&fs::Metadata>) -> Row {
@@ -443,7 +427,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     return 1;
                 }
                 // later: a slow folder must not hold up the sender
-                PostMessageW(h, WM_TAB, Box::into_raw(Box::new(s)) as usize, 0);
+                let _ = wm::TAB.post(h as isize, s);
                 1
             }
             WM_TAB_DRAG if !desk() => {
@@ -460,7 +444,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             WM_TAB => {
-                let s = Box::from_raw(wp as *mut String);
+                let s = wm::TAB.take(wp);
                 if let Some((dir, name)) = parse_tab(s.strip_suffix('\0').unwrap_or(&s)) {
                     tab_new();
                     load(h, dir);
@@ -470,7 +454,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 }
                 0
             }
-            ui::WM_UI => on_ui(h, wp, lp),
+            wm::WM_UI => on_ui(h, wp, lp),
             // WM_DEVICECHANGE: a drive came or went (device tree changed, arrival, removal): debounce so bus resets don't stall (#186)
             0x0219 if !desk() && matches!(wp, 0x0007 | 0x8000 | 0x8004) => { SetTimer(h, 9, 400, None); 1 }
             WM_ERASEBKGND if desk() && desk::erase(wp as _, h) => 1,
@@ -496,18 +480,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_SETFOCUS => { SetFocus(ST.with_borrow(|st| st.list)); 0 }
             WM_APP => { reload(h); 0 }
             WM_RETRY => { retry_rename(h); 0 }
-            WM_RENAMED => { show_renamed(*Box::from_raw(wp as *mut (usize, String))); 0 }
-            WM_SELECT => { select_row(&Box::from_raw(wp as *mut String)); 0 }
+            WM_RENAMED => { show_renamed(wm::RENAMED.take(wp)); 0 }
+            WM_SELECT => { select_row(&wm::SELECT.take(wp)); 0 }
             WM_NET => {
-                let (p, ok) = *Box::from_raw(wp as *mut (PathBuf, bool));
+                let (p, ok) = wm::NET.take(wp);
                 if ok { load(h, p); } else {
-                    warn(h, &tf!("Не удалось открыть «{}»", "Couldn't open \u{201C}{}\u{201D}", ja: "「{}」を開けませんでした", pt: "Não foi possível abrir \u{201C}{}\u{201D}", zh: "无法打开「{}」", es: "No se pudo abrir «{}»", de: "„{}“ konnte nicht geöffnet werden", fr: "Impossible d’ouvrir « {} »", tr: "\u{201C}{}\u{201D} açılamadı", tw: "無法開啟「{}」", p.to_string_lossy()));
+                    warn(h, &tf!("Не удалось открыть «{}»", "Couldn't open \u{201C}{}\u{201D}", ja: "「{}」を開けませんでした", pt: "Não foi possível abrir \u{201C}{}\u{201D}", zh: "无法打开「{}」", es: "No se pudo abrir «{}»", de: "„{}“ konnte nicht geöffnet werden", fr: "Impossible d’ouvrir « {} »", tr: "\u{201C}{}\u{201D} açılamadı", tw: "無法開啟「{}」", uk: "Не вдалося відкрити «{}»", p.to_string_lossy()));
                 }
                 0
             }
-            shellwin::WM_SHELL_SELECT => { shell_select(h as isize, *Box::from_raw(lp as *mut PathBuf)); 0 }
+            wm::WM_SHELL_SELECT => { shell_select(h as isize, wm::SHELL_SELECT.take(wp)); 0 }
             WM_JOB => {
-                let done = *Box::from_raw(wp as *mut jobs::JobDone);
+                let done = wm::JOB.take(wp);
                 if done.invalidate_undo { record_unsupported(); }
                 else if let Some(undo) = done.undo { record(undo); }
                 reload(h);
@@ -532,7 +516,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             WM_DIRSIZE => {
-                let (era, name, walked_time, n) = *Box::from_raw(wp as *mut (u32, String, u64, u64));
+                let (era, name, walked_time, n) = wm::DIRSIZE.take(wp);
                 if !ui::searching() && era == dir_size_era() {
                     let (list, main, row, known) = ST.with_borrow_mut(|st| {
                         let dir = st.dir.clone();
@@ -576,17 +560,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             WM_ICON => { on_found(wp); 0 }
             WM_SEARCH => {
-                on_search_step(h, *Box::from_raw(wp as *mut SearchStep));
+                on_search_step(h, wm::SEARCH.take(wp));
                 0
             }
             WM_LOOK => { look(wp); 0 }
             WM_THUMB => {
-                let (era, row, bmp) = *Box::from_raw(wp as *mut (u32, usize, isize));
+                let (era, row, bmp) = wm::THUMB.take(wp);
                 let (list, himl, ghiml, grouped) = ST.with_borrow(|st| (st.list, st.himl, st.ghiml, st.grouped_icons));
                 // a picture made for the size before a Ctrl+wheel step does not fit the new image list
                 let mut bm: windows_sys::Win32::Graphics::Gdi::BITMAP = std::mem::zeroed();
                 windows_sys::Win32::Graphics::Gdi::GetObjectW(bmp as _, size_of::<windows_sys::Win32::Graphics::Gdi::BITMAP>() as i32, &mut bm as *mut _ as _);
-                if era == GEN.load(std::sync::atomic::Ordering::Relaxed) && bm.bmWidth == thumb() {
+                if wm::LISTING.is_live(era) && bm.bmWidth == thumb() {
                     // the grouped icon view has its own taller image list, which leaves room above the picture for the heading
                     let idx = if grouped {
                         let gb = sh::pad_group(bmp as _);
@@ -603,7 +587,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             WM_DESTHUMB => {
-                let res = *Box::from_raw(wp as *mut desk_thumbs::ThumbResult);
+                let res = wm::DESTHUMB.take(wp);
                 let list = ST.with_borrow(|st| st.list);
                 desk_thumbs::on_result(list, res);
                 0
@@ -669,8 +653,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             WM_DESKCHANGED => { SetTimer(h, 8, 300, None); 0 } // debounce
-            WM_CLIPBOARDUPDATE => { PostMessageW(h, clipcue::WM_CLIPCUE, 0, 0); 0 }
-            clipcue::WM_CLIPCUE => { clipcue::refresh(); 0 }
+            WM_CLIPBOARDUPDATE => { PostMessageW(h, wm::WM_CLIPCUE, 0, 0); 0 }
+            wm::WM_CLIPCUE => { clipcue::refresh(); 0 }
             WM_TIMER if wp == MOVE_TIMER => { finish_move(h); 0 }
             WM_TIMER if !desk() && wp == 11 => { refresh_if_changed(h); 0 }
             WM_TIMER if !desk() && wp == 12 => {
@@ -707,7 +691,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // offers to shut down; DefWindowProcW would destroy the desktop, wallpaper and icons included (#189)
             WM_CLOSE if desk() => { power::ask(); 0 }
             WM_CLOSE if defer_move_close() => 0,
-            WM_DESTROY => { GEN.fetch_add(1, Relaxed); cancel_dir_sizes(); if !desk() && GetWindowLongW(h, GWL_STYLE) as u32 & WS_OVERLAPPEDWINDOW != 0 { save_place(h); } windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(h); shellwin::revoke(); PostQuitMessage(0); 0 }
+            WM_DESTROY => { wm::LISTING.bump(); cancel_dir_sizes(); if !desk() && GetWindowLongW(h, GWL_STYLE) as u32 & WS_OVERLAPPEDWINDOW != 0 { save_place(h); } windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(h); shellwin::revoke(); PostQuitMessage(0); 0 }
             _ => DefWindowProcW(h, m, wp, lp),
         }
     }

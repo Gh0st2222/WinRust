@@ -20,9 +20,9 @@ pub fn size(bytes: u64) -> String {
 /// "73%, on battery" / "100%, plugged in" / "No battery".
 pub fn battery(on_ac: u8, flag: u8, percent: u8) -> String {
     if flag == 128 || flag == 255 || percent > 100 {
-        return t!("Нет батареи", "No battery", ja: "バッテリーなし", pt: "Sem bateria", zh: "无电池", es: "Sin batería", de: "Kein Akku", fr: "Aucune batterie", tr: "Pil yok", tw: "無電池").into();
+        return t!("Нет батареи", "No battery", ja: "バッテリーなし", pt: "Sem bateria", zh: "无电池", es: "Sin batería", de: "Kein Akku", fr: "Aucune batterie", tr: "Pil yok", tw: "無電池", uk: "Немає батареї").into();
     }
-    let src = if on_ac == 1 { t!("от сети", "plugged in", ja: "電源接続中", pt: "conectado à tomada", zh: "已接通电源", es: "enchufado", de: "am Netz", fr: "branché sur secteur", tr: "prize takılı", tw: "已接上電源") } else { t!("от батареи", "on battery", ja: "バッテリー駆動", pt: "na bateria", zh: "使用电池", es: "con batería", de: "im Akkubetrieb", fr: "sur batterie", tr: "pilden çalışıyor", tw: "使用電池") };
+    let src = if on_ac == 1 { t!("от сети", "plugged in", ja: "電源接続中", pt: "conectado à tomada", zh: "已接通电源", es: "enchufado", de: "am Netz", fr: "branché sur secteur", tr: "prize takılı", tw: "已接上電源", uk: "від мережі") } else { t!("от батареи", "on battery", ja: "バッテリー駆動", pt: "na bateria", zh: "使用电池", es: "con batería", de: "im Akkubetrieb", fr: "sur batterie", tr: "pilden çalışıyor", tw: "使用電池", uk: "від батареї") };
     format!("{percent}%, {src}")
 }
 
@@ -149,9 +149,9 @@ pub fn timeout_text(t: Timeout) -> String {
 
 fn secs_text(s: u32) -> String {
     match s {
-        0 => t!("Никогда", "Never", ja: "なし", pt: "Nunca", zh: "从不", es: "Nunca", de: "Nie", fr: "Jamais", tr: "Asla", tw: "永不").into(),
-        s if s < 3600 => tf!("{} мин", "{} min", ja: "{} 分", pt: "{} min", zh: "{} min", de: "{} Min.", tr: "{} dk", tw: "{} 分鐘", s / 60),
-        s => tf!("{} ч", "{} h", ja: "{} 時間", pt: "{} h", zh: "{} h", de: "{} Std.", tr: "{} sa", tw: "{} 小時", s / 3600),
+        0 => t!("Никогда", "Never", ja: "なし", pt: "Nunca", zh: "从不", es: "Nunca", de: "Nie", fr: "Jamais", tr: "Asla", tw: "永不", uk: "Ніколи").into(),
+        s if s < 3600 => tf!("{} мин", "{} min", ja: "{} 分", pt: "{} min", zh: "{} min", de: "{} Min.", tr: "{} dk", tw: "{} 分鐘", uk: "{} хв", s / 60),
+        s => tf!("{} ч", "{} h", ja: "{} 時間", pt: "{} h", zh: "{} h", de: "{} Std.", tr: "{} sa", tw: "{} 小時", uk: "{} год", s / 3600),
     }
 }
 

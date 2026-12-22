@@ -163,8 +163,13 @@ fn grep(files: &[File], phrase: &str, cache: &Mutex<Cache>, alive: impl Fn() -> 
 /// Which three-byte sequences a text holds, one bit each: about 4 bits per different sequence, so some false yes and
 /// never a false no.
 fn bloom(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return vec![]; // no phrase can be in it
+    }
     if text.len() < 3 {
-        return vec![];
+        // one or two bytes still hold a one- or two-byte phrase: a zeroed bloom says "maybe", an empty one would
+        // say "never" and the cache would hide the file from every later search
+        return vec![0u8; 16];
     }
     let mut b = vec![0u8; BLOOM_MAX];
     for t in text.as_bytes().windows(3) {
@@ -263,11 +268,7 @@ impl Cache {
     /// Temp file and rename: a crash never leaves a torn cache.
     fn save(&mut self) {
         let (true, Some(f)) = (self.dirty && self.loaded, Self::file()) else { return };
-        let tmp = f.with_extension(format!("tmp{}", std::process::id()));
-        let _ = f.parent().map(fs::create_dir_all);
-        if fs::write(&tmp, self.to_bytes()).is_err() || fs::rename(&tmp, &f).is_err() {
-            let _ = fs::remove_file(tmp);
-        } else {
+        if crate::style::write_atomic_bytes(&f, &self.to_bytes()).is_ok() {
             self.dirty = false;
         }
     }
@@ -308,6 +309,22 @@ mod tests {
         let back = Cache::from_bytes(&c.to_bytes());
         assert_eq!(back.may_hold(b, stamp(b), "hay"), Some(true));
         assert!(Cache::from_bytes(&c.to_bytes()[..20]).files.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_cache_does_not_hide_a_short_file_with_a_short_phrase() {
+        let dir = std::env::temp_dir().join(format!("winrust-short-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let s = dir.join("s.txt");
+        fs::write(&s, "ab").unwrap();
+        let s = s.to_str().unwrap();
+        let files = newest_first(&[s], &|| true);
+        let cache = Mutex::new(Cache::default());
+        assert_eq!(grep(&files, "ab", &cache, || true, |_| ()), [s]);
+        // the cache knows the file now: it must still be read for a phrase it can hold
+        assert_eq!(grep(&files, "ab", &cache, || true, |_| ()), [s], "a two-byte file is not ruled out by its cached bloom");
+        assert!(grep(&files, "abc", &cache, || true, |_| ()).is_empty(), "it cannot hold a three-byte phrase");
         fs::remove_dir_all(dir).unwrap();
     }
 }

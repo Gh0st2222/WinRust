@@ -5,7 +5,7 @@ use super::*;
 
 pub(super) fn auth_name(a: i32) -> &'static str {
     match a {
-        1 => t!("Открытая", "Open", ja: "オープン", pt: "Aberta", zh: "开放", es: "Abrir", de: "Offen", tr: "Aç", tw: "開放"),
+        1 => t!("Открытая", "Open", ja: "オープン", pt: "Aberta", zh: "开放", es: "Abrir", de: "Offen", tr: "Aç", tw: "開放", uk: "Відкрита"),
         2 => "WEP",
         3 => "WPA",
         4 => "WPA‑Personal",
@@ -13,7 +13,7 @@ pub(super) fn auth_name(a: i32) -> &'static str {
         7 => "WPA2‑Personal",
         8 => "WPA3",
         9 => "WPA3‑Personal",
-        _ => t!("Защищено", "Secured", ja: "保護あり", pt: "Protegida", zh: "已加密", es: "Protegida", de: "Gesichert", fr: "Sécurisé", tr: "Güvenli", tw: "已加密"),
+        _ => t!("Защищено", "Secured", ja: "保護あり", pt: "Protegida", zh: "已加密", es: "Protegida", de: "Gesichert", fr: "Sécurisé", tr: "Güvenli", tw: "已加密", uk: "Захищено"),
     }
 }
 
@@ -213,7 +213,7 @@ pub(super) unsafe fn apply_networks(n: NetworkSnapshot) {
             NOTE.set(String::new());
         } else if now_ms().saturating_sub(t0) > 25_000 {
             CONNECTING.set(None);
-            NOTE.set(tf!("Не удалось подключиться к «{ssid}»", "Could not connect to “{ssid}”", ja: "「{ssid}」に接続できませんでした", pt: "Não foi possível conectar a “{ssid}”", zh: "无法连接到“{ssid}”", es: "No se pudo conectar a «{ssid}»", de: "Verbindung mit „{ssid}“ nicht möglich", fr: "Impossible de se connecter à « {ssid} »", tr: "\"{ssid}\" ağına bağlanılamadı", tw: "無法連線至「{ssid}」"));
+            NOTE.set(tf!("Не удалось подключиться к «{ssid}»", "Could not connect to “{ssid}”", ja: "「{ssid}」に接続できませんでした", pt: "Não foi possível conectar a “{ssid}”", zh: "无法连接到“{ssid}”", es: "No se pudo conectar a «{ssid}»", de: "Verbindung mit „{ssid}“ nicht möglich", fr: "Impossible de se connecter à « {ssid} »", tr: "\"{ssid}\" ağına bağlanılamadı", tw: "無法連線至「{ssid}」", uk: "Не вдалося підключитися до «{ssid}»"));
         }
     }
 }
@@ -230,7 +230,7 @@ pub(super) unsafe fn forget(ssid: &str) {
     let w = wide(&p);
     let mut ok = false;
     for_each_wlan(|h, g| ok |= WlanDeleteProfile(h, g, w.as_ptr(), null()) == 0);
-    NOTE.set(if ok { tf!("Сеть «{ssid}» забыта", "Forgot “{ssid}”", ja: "「{ssid}」を削除しました", pt: "“{ssid}” esquecida", zh: "已忘记“{ssid}”", es: "Se olvidó «{ssid}»", de: "„{ssid}“ vergessen", fr: "Réseau « {ssid} » oublié", tr: "\"{ssid}\" unutuldu", tw: "已忘記「{ssid}」") } else { tf!("Не удалось забыть «{ssid}»", "Could not forget “{ssid}”", ja: "「{ssid}」を削除できませんでした", pt: "Não foi possível esquecer “{ssid}”", zh: "无法忘记“{ssid}”", es: "No se pudo olvidar «{ssid}»", de: "„{ssid}“ konnte nicht vergessen werden", fr: "Impossible d’oublier le réseau « {ssid} »", tr: "\"{ssid}\" unutulamadı", tw: "無法忘記「{ssid}」") });
+    NOTE.set(if ok { tf!("Сеть «{ssid}» забыта", "Forgot “{ssid}”", ja: "「{ssid}」を削除しました", pt: "“{ssid}” esquecida", zh: "已忘记“{ssid}”", es: "Se olvidó «{ssid}»", de: "„{ssid}“ vergessen", fr: "Réseau « {ssid} » oublié", tr: "\"{ssid}\" unutuldu", tw: "已忘記「{ssid}」", uk: "Мережу «{ssid}» забуто") } else { tf!("Не удалось забыть «{ssid}»", "Could not forget “{ssid}”", ja: "「{ssid}」を削除できませんでした", pt: "Não foi possível esquecer “{ssid}”", zh: "无法忘记“{ssid}”", es: "No se pudo olvidar «{ssid}»", de: "„{ssid}“ konnte nicht vergessen werden", fr: "Impossible d’oublier le réseau « {ssid} »", tr: "\"{ssid}\" unutulamadı", tw: "無法忘記「{ssid}」", uk: "Не вдалося забути «{ssid}»") });
     networks_changed();
 }
 
@@ -246,14 +246,23 @@ pub(super) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The security a Wi-Fi profile can be made for from just a password, as the XML authentication name. None for
+/// enterprise networks (WPA/WPA2/WPA3-Enterprise, the 192-bit one included) and anything unknown: those need a
+/// username, a certificate or a server check that only Windows' own Wi-Fi settings ask for (#1339).
+pub(super) fn join_auth(auth: i32) -> Option<&'static str> {
+    match auth {
+        1 => Some("open"),
+        4 => Some("WPAPSK"),
+        7 => Some("WPA2PSK"),
+        9 => Some("WPA3SAE"),
+        _ => None,
+    }
+}
+
 /// Saves a profile for a new network and connects. shortcut: only open and WPA/WPA2/WPA3 personal (password) networks; enterprise ones go to Windows settings.
 pub(super) unsafe fn wifi_join(n: &Net, pass: &str) {
-    let (auth, key) = match n.auth {
-        1 => ("open", String::new()),
-        4 => ("WPAPSK", pass.into()),
-        7 => ("WPA2PSK", pass.into()),
-        _ => ("WPA3SAE", pass.into()),
-    };
+    let Some(auth) = join_auth(n.auth) else { return }; // enterprise: only Windows' own settings can join it
+    let key = if auth == "open" { String::new() } else { pass.into() };
     let sec = if auth == "open" {
         "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>".to_string()
     } else {
@@ -271,7 +280,7 @@ pub(super) unsafe fn wifi_join(n: &Net, pass: &str) {
         start_connecting(&n.ssid);
         drop_if_never_connects(n.ssid.clone(), n.g);
     } else {
-        NOTE.set(t!("Не удалось сохранить сеть (неверный формат пароля?)", "Could not save the network (wrong password format?)", ja: "ネットワークを保存できませんでした (パスワードの形式が違いませんか?)", pt: "Não foi possível salvar a rede (formato de senha errado?)", zh: "无法保存网络（密码格式有误？）", es: "No se pudo guardar la red (¿formato de contraseña incorrecto?)", de: "Das Netzwerk konnte nicht gespeichert werden (falsches Kennwortformat?)", fr: "Impossible d’enregistrer le réseau (format de mot de passe incorrect ?)", tr: "Ağ kaydedilemedi (parola biçimi yanlış olabilir mi?)", tw: "無法儲存網路（密碼格式錯誤？）").into());
+        NOTE.set(t!("Не удалось сохранить сеть (неверный формат пароля?)", "Could not save the network (wrong password format?)", ja: "ネットワークを保存できませんでした (パスワードの形式が違いませんか?)", pt: "Não foi possível salvar a rede (formato de senha errado?)", zh: "无法保存网络（密码格式有误？）", es: "No se pudo guardar la red (¿formato de contraseña incorrecto?)", de: "Das Netzwerk konnte nicht gespeichert werden (falsches Kennwortformat?)", fr: "Impossible d’enregistrer le réseau (format de mot de passe incorrect ?)", tr: "Ağ kaydedilemedi (parola biçimi yanlış olabilir mi?)", tw: "無法儲存網路（密碼格式錯誤？）", uk: "Не вдалося зберегти мережу (неправильний формат пароля?)").into());
     }
 }
 
@@ -354,5 +363,18 @@ mod tests {
         assert!(a.contains("41FE") && b.contains("41FF"), "{a} {b}");
         assert_eq!(ssid_hex(&[0x41, 0xFE]), "41FE");
         assert_eq!(ssid_label(b""), "");
+    }
+
+    #[test]
+    fn only_personal_networks_are_joined_from_a_password() {
+        // open (no password), WPA, WPA2 and WPA3 personal build a profile themselves
+        assert_eq!(join_auth(1), Some("open"));
+        assert_eq!(join_auth(4), Some("WPAPSK"));
+        assert_eq!(join_auth(7), Some("WPA2PSK"));
+        assert_eq!(join_auth(9), Some("WPA3SAE"));
+        // WEP has no passphrase, and enterprise (WPA, WPA2, WPA3, 192-bit) needs what Windows settings asks for (#1339)
+        for a in [2, 3, 5, 6, 8, 10, 11, 0, -1] {
+            assert_eq!(join_auth(a), None, "auth {a}");
+        }
     }
 }

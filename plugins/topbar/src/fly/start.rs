@@ -122,7 +122,25 @@ pub fn touch_keyboard() {
 /// the list's caption.
 pub(super) fn list_y() -> i32 { fav_y() + fav_h() + cap_h() }
 /// Where the favourites row would start: under the store banner, or in its place.
-pub(super) fn fav_y() -> i32 { if store_on() { 128 } else { 66 } }
+pub(super) fn fav_y() -> i32 { start_top() + if store_on() { 62 } else { 0 } }
+
+fn search_visible(hide_empty: bool, empty: bool, composing: bool) -> bool {
+    !hide_empty || !empty || composing
+}
+
+pub(super) fn show_start_search() -> bool {
+    search_visible(opt(Opt::NoStartSearch) != 0, QUERY.with_borrow(|s| s.is_empty()), ime::composing())
+}
+
+pub(super) fn start_top() -> i32 { if show_start_search() { 66 } else { 14 } }
+
+#[test]
+fn hidden_search_returns_for_typing_and_ime() {
+    assert!(search_visible(false, true, false));
+    assert!(!search_visible(true, true, false));
+    assert!(search_visible(true, false, false));
+    assert!(search_visible(true, true, true));
+}
 /// The mod store's row: WinRust's styles show it unless it is switched off, the macOS style only when asked to.
 pub(super) fn store_on() -> bool {
     if crate::mac() { i18n::style::glass_cfg().store } else { crate::opt(crate::Opt::NoStore) == 0 }
@@ -135,7 +153,7 @@ fn fav_full() -> i32 { if fav_show() { FAV_H + FAV_ROW * (fav_rows() - 1) } else
 // The macOS style's Start: narrower, rows a little lower, the list led by the recent apps under a caption, and a
 // column of places and tools at its right while nothing is typed.
 /// Start's width in logical px.
-pub(super) fn start_w() -> i32 { if crate::mac() { 500 } else { 560 } }
+pub(super) fn start_w() -> i32 { if crate::mac() { 500 } else if i18n::style::style() == i18n::style::Style::Win7 { win7::WIN7_W } else { 560 } }
 /// One row of the list.
 pub(super) fn row_h() -> i32 { if crate::mac() { 36 } else { 40 } }
 /// Start's height below its app list.
@@ -153,6 +171,13 @@ pub(super) const LINK_PAD: i32 = 8; // above the first link and under the last
 pub(super) fn links() -> Vec<usize> {
     let mut v = i18n::style::start_links(i18n::style::glass_cfg().links);
     v.truncate(((start_h() - fav_y() - fav_full() - foot() - LINK_PAD) / LINK_H).max(0) as usize);
+    v
+}
+/// Win7 Start's right-column links: the configured list, cut to the rows that clear the shut-down button at height h.
+pub(super) fn win7_links(h: i32) -> Vec<usize> {
+    let mut v = i18n::style::start_links(i18n::style::glass_cfg().links);
+    let n = win7::link_count(h, v.len());
+    v.truncate(n);
     v
 }
 /// The column is there in the macOS style while nothing is typed (results take the whole width) and Start is a list.
@@ -349,8 +374,14 @@ pub(super) fn start_h() -> i32 {
     if crate::mac() {
         // as tall as its favourites and eight rows under their caption need (ten links fit beside those); the same
         // while a search is typed
-        let top = fav_y() + fav_full();
+        let top = 66 + (if store_on() { 62 } else { 0 }) + fav_full();
         return room.min(top + CAP_H + MAC_ROWS * row_h() + foot()).max(top + CAP_H + row_h() * 3 + foot());
+    }
+    if style() == i18n::style::Style::Win7 {
+        // Win7: two columns; the layout (win7.rs) moves its controls with the real height. Never taller than the
+        // room, even when it is shorter than WIN7_MIN_H (#474).
+        let hi = room.min(win7::WIN7_MAX_H);
+        return hi.max(win7::WIN7_MIN_H.min(hi)).max(1);
     }
     room.min(640 + fav_h()).max(list_y() + 40 * 3 + START_FOOT)
 }
@@ -530,11 +561,11 @@ pub fn load_apps() {
     // the classic panels Windows' own search finds and neither list above has (#307)
     let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     for (name, file) in [
-        (t!("Программы и компоненты", "Programs and Features", ja: "プログラムと機能", pt: "Programas e Recursos", zh: "程序和功能", es: "Programas y características", de: "Programme und Features", fr: "Programmes et fonctionnalités", tr: "Programlar ve Özellikler", tw: "程式和功能"), "appwiz.cpl"),
-        (t!("Диспетчер устройств", "Device Manager", ja: "デバイス マネージャー", pt: "Gerenciador de Dispositivos", zh: "设备管理器", es: "Administrador de dispositivos", de: "Geräte-Manager", fr: "Gestionnaire de périphériques", tr: "Aygıt Yöneticisi", tw: "裝置管理員"), "devmgmt.msc"),
-        (t!("Управление дисками", "Disk Management", ja: "ディスクの管理", pt: "Gerenciamento de Disco", zh: "磁盘管理", es: "Administración de discos", de: "Datenträgerverwaltung", fr: "Gestion des disques", tr: "Disk Yönetimi", tw: "磁碟管理"), "diskmgmt.msc"),
-        (t!("Сетевые подключения", "Network Connections", ja: "ネットワーク接続", pt: "Conexões de Rede", zh: "网络连接", es: "Conexiones de red", de: "Netzwerkverbindungen", fr: "Connexions réseau", tr: "Ağ Bağlantıları", tw: "網路連線"), "ncpa.cpl"),
-        (t!("Свойства системы", "System Properties", ja: "システムのプロパティ", pt: "Propriedades do Sistema", zh: "系统属性", es: "Propiedades del sistema", de: "Systemeigenschaften", fr: "Propriétés système", tr: "Sistem Özellikleri", tw: "系統內容"), "sysdm.cpl"),
+        (t!("Программы и компоненты", "Programs and Features", ja: "プログラムと機能", pt: "Programas e Recursos", zh: "程序和功能", es: "Programas y características", de: "Programme und Features", fr: "Programmes et fonctionnalités", tr: "Programlar ve Özellikler", tw: "程式和功能", uk: "Програми та засоби"), "appwiz.cpl"),
+        (t!("Диспетчер устройств", "Device Manager", ja: "デバイス マネージャー", pt: "Gerenciador de Dispositivos", zh: "设备管理器", es: "Administrador de dispositivos", de: "Geräte-Manager", fr: "Gestionnaire de périphériques", tr: "Aygıt Yöneticisi", tw: "裝置管理員", uk: "Диспетчер пристроїв"), "devmgmt.msc"),
+        (t!("Управление дисками", "Disk Management", ja: "ディスクの管理", pt: "Gerenciamento de Disco", zh: "磁盘管理", es: "Administración de discos", de: "Datenträgerverwaltung", fr: "Gestion des disques", tr: "Disk Yönetimi", tw: "磁碟管理", uk: "Керування дисками"), "diskmgmt.msc"),
+        (t!("Сетевые подключения", "Network Connections", ja: "ネットワーク接続", pt: "Conexões de Rede", zh: "网络连接", es: "Conexiones de red", de: "Netzwerkverbindungen", fr: "Connexions réseau", tr: "Ağ Bağlantıları", tw: "網路連線", uk: "Мережеві підключення"), "ncpa.cpl"),
+        (t!("Свойства системы", "System Properties", ja: "システムのプロパティ", pt: "Propriedades do Sistema", zh: "系统属性", es: "Propiedades del sistema", de: "Systemeigenschaften", fr: "Propriétés système", tr: "Sistem Özellikleri", tw: "系統內容", uk: "Властивості системи"), "sysdm.cpl"),
     ] {
         v.push(AppEntry::new(name.to_string(), wide(&format!(r"{sys}\System32\{file}")), false));
     }
@@ -622,7 +653,7 @@ pub(super) enum Shown {
 
 /// The folder row Windows 11 has in place of Administrative Tools, Accessories, System Tools and Windows PowerShell.
 pub(super) fn windows_tools() -> &'static str {
-    t!("Инструменты Windows", "Windows Tools", ja: "Windows ツール", pt: "Ferramentas do Windows", zh: "Windows 工具", es: "Herramientas de Windows", de: "Windows-Tools", fr: "Outils Windows", tr: "Windows Araçları", tw: "Windows 工具", ko: "Windows 도구")
+    t!("Инструменты Windows", "Windows Tools", ja: "Windows ツール", pt: "Ferramentas do Windows", zh: "Windows 工具", es: "Herramientas de Windows", de: "Windows-Tools", fr: "Outils Windows", tr: "Windows Araçları", tw: "Windows 工具", ko: "Windows 도구", uk: "Інструменти Windows")
 }
 
 /// How Windows' own Start shows an entry. `folder`: its Start menu folder (None at the top), `target`: what it opens, in lower
@@ -767,9 +798,9 @@ pub(super) unsafe fn on_files(hw: HWND, hd: HDROP) {
     }
     DragFinish(hd);
     note(&match added.len() {
-        0 => t!("Уже в Пуске", "Already in Start", ja: "すでにスタートにあります", pt: "Já está no Iniciar", zh: "已在开始菜单中", es: "Ya está en Inicio", de: "Bereits im Start", fr: "Déjà dans Démarrer", tr: "Zaten Başlat'ta", tw: "已在開始功能表中").to_string(),
-        1 => winrust_common::tf!("Added to Start: {}", "Added to Start: {}", tw: "已將「{}」釘選到「開始」", added[0]),
-        n => winrust_common::tf!("Added {n} items to Start", "Added {n} items to Start", tw: "已將 {n} 個項目釘選到「開始」"),
+        0 => t!("Уже в Пуске", "Already in Start", ja: "すでにスタートにあります", pt: "Já está no Iniciar", zh: "已在开始菜单中", es: "Ya está en Inicio", de: "Bereits im Start", fr: "Déjà dans Démarrer", tr: "Zaten Başlat'ta", tw: "已在開始功能表中", uk: "Уже в «Пуску»").to_string(),
+        1 => winrust_common::tf!("Added to Start: {}", "Added to Start: {}", tw: "已將「{}」釘選到「開始」", uk: "Додано до Пуску: {}", added[0]),
+        n => winrust_common::tf!("Added {n} items to Start", "Added {n} items to Start", tw: "已將 {n} 個項目釘選到「開始」", uk: "Додано елементів до Пуску: {n}"),
     });
     KillTimer(hw, 6);
     InvalidateRect(hw, null(), 0);

@@ -365,6 +365,26 @@ fn base_mhz() -> u32 {
     reg_dword(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "~MHz").unwrap_or(0)
 }
 
+/// Работает ли Windows поверх гипервизора (Hyper-V, VBS): тогда флаг прошивки читается как 0.
+#[cfg(target_arch = "x86_64")]
+fn under_hypervisor() -> bool {
+    (std::arch::x86_64::__cpuid(1).ecx >> 31) & 1 == 1 // CPUID.1:ECX[31]
+}
+
+/// ARM64 has no CPUID: the kernel reports the hypervisor's vendor id ("MsHyperV"), zeros when there is none.
+#[cfg(not(target_arch = "x86_64"))]
+fn under_hypervisor() -> bool {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQuerySystemInformation(class: u32, info: *mut std::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+    }
+    // SYSTEM_HYPERVISOR_DETAIL_INFORMATION: seven HV_DETAILS of 16 bytes; the first is max function (4), vendor (12).
+    // The kernel accepts only the exact size.
+    let mut d = [0u32; 28];
+    let st = unsafe { NtQuerySystemInformation(0x9F /*SystemHypervisorDetailInformation*/, d.as_mut_ptr().cast(), size_of_val(&d) as u32, null_mut()) };
+    st >= 0 && d[1..4].iter().any(|&v| v != 0)
+}
+
 pub fn static_info() -> SysInfo {
     let (sockets, cache) = processor_info();
     let class = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
@@ -379,8 +399,8 @@ pub fn static_info() -> SysInfo {
         l1: cache[0],
         l2: cache[1],
         l3: cache[2],
-        // «Виртуализация включена»: прошивка разрешила её либо уже работает гипервизор (CPUID.1:ECX[31])
-        virt: unsafe { winapi::um::processthreadsapi::IsProcessorFeaturePresent(21) } != 0 || (std::arch::x86_64::__cpuid(1).ecx >> 31) & 1 == 1,
+        // «Виртуализация включена»: прошивка разрешила её либо уже работает гипервизор
+        virt: unsafe { winapi::um::processthreadsapi::IsProcessorFeaturePresent(21) } != 0 || under_hypervisor(),
         gpu_name: gpus.into_iter().next().unwrap_or_default(),
     }
 }

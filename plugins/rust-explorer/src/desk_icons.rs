@@ -4,7 +4,7 @@
 use std::{cell::{Cell, RefCell}, collections::HashMap, mem::size_of, ptr, result::Result::Ok};
 use windows::Win32::UI::{Controls::IImageList, Shell::{SHGetImageList, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE}};
 use windows_sys::Win32::{Foundation::*, Graphics::{Gdi::*, GdiPlus::*}, UI::{Controls::*, Shell::*, WindowsAndMessaging::*}};
-use crate::{ui, w};
+use crate::w;
 
 pub(crate) const PX_ARGB: i32 = 0x0026_200A;
 pub(crate) const PX_PARGB: i32 = 0x000E_200B;
@@ -194,61 +194,6 @@ pub(crate) unsafe fn draw_rounded_rect(g: *mut GpGraphics, r: RECT, radius: f32,
     GdipDeletePath(path);
 }
 
-/// Builds a 32-bit premultiplied HBITMAP (owned by caller / IDragSourceHelper) for Explorer-style drag ghosts.
-pub unsafe fn make_drag_hbitmap(idx: i32, px: i32, count: usize) -> (HBITMAP, i32, i32) {
-    let (bw, bh) = ((px + ui::sc(28)).max(px), (px + ui::sc(28)).max(px));
-    let scr = GetDC(ptr::null_mut());
-    let dc = CreateCompatibleDC(scr);
-    ReleaseDC(ptr::null_mut(), scr);
-    if dc.is_null() { return (ptr::null_mut(), 0, 0); }
-    let mut bi: BITMAPINFO = std::mem::zeroed();
-    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: bw, biHeight: -bh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
-    let mut bits: *mut std::ffi::c_void = ptr::null_mut();
-    let hbmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
-    DeleteDC(dc);
-    if hbmp.is_null() || bits.is_null() { return (ptr::null_mut(), 0, 0); }
-    std::slice::from_raw_parts_mut(bits as *mut u32, (bw * bh) as usize).fill(0);
-    let mut gpbmp: *mut GpBitmap = ptr::null_mut();
-    if GdipCreateBitmapFromScan0(bw, bh, bw * 4, PX_PARGB, bits as *mut u8, &mut gpbmp) == 0 && !gpbmp.is_null() {
-        let mut g: *mut GpGraphics = ptr::null_mut();
-        if GdipGetImageGraphicsContext(gpbmp as *mut GpImage, &mut g) == 0 && !g.is_null() {
-            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-            GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
-            draw_rounded_rect(g, RECT { left: 2, top: 2, right: bw - 2, bottom: bh - 2 }, ui::sc(6) as f32, 0x30FF_FFFF, Some((0x66FF_FFFF, 1.0)));
-            let gp = ensure_cached(idx, px);
-            if !gp.is_null() { GdipDrawImageRectI(g, gp as *mut GpImage, (bw - px) / 2, (bh - px) / 2, px, px); }
-            if count > 1 {
-                let badge = count.to_string();
-                let bp = ui::sc(18).max(16);
-                let bwp = (ui::sc(12) + badge.len() as i32 * ui::sc(7)).max(bp);
-                let br = RECT { left: bw - bwp - 2, top: bh - bp - 2, right: bw - 2, bottom: bh - 2 };
-                draw_rounded_rect(g, br, (bp / 2) as f32, argb(235, ui::pal().accent), Some((argb(230, 0x00FF_FFFF), 1.0)));
-                let (mut fam, mut font, mut fmt, mut sbr) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-                if GdipCreateFontFamilyFromName(w(ui::ui_face()).as_ptr(), ptr::null_mut(), &mut fam) == 0 && !fam.is_null() {
-                    if GdipCreateFont(fam, ui::sc(11).max(9) as f32, FontStyleRegular, UnitPixel, &mut font) == 0 && !font.is_null() {
-                        if GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut fmt) == 0 && !fmt.is_null() {
-                            GdipSetStringFormatAlign(fmt, StringAlignmentCenter);
-                            GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
-                            if GdipCreateSolidFill(0xFFFF_FFFF, &mut sbr) == 0 && !sbr.is_null() {
-                                let wide = w(&badge);
-                                let rf = RectF { X: br.left as f32, Y: br.top as f32, Width: bwp as f32, Height: bp as f32 };
-                                GdipDrawString(g, wide.as_ptr(), wide.len() as i32 - 1, font, &rf, fmt, sbr as *mut GpBrush);
-                                GdipDeleteBrush(sbr as *mut GpBrush);
-                            }
-                            GdipDeleteStringFormat(fmt);
-                        }
-                        GdipDeleteFont(font);
-                    }
-                    GdipDeleteFontFamily(fam);
-                }
-            }
-            GdipDeleteGraphics(g);
-        }
-        GdipDisposeImage(gpbmp as *mut GpImage);
-    }
-    (hbmp, bw, bh)
-}
 
 #[cfg(test)]
 mod tests {

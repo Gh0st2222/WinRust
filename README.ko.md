@@ -27,7 +27,7 @@
   <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
 </p>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.zh.md">简体中文</a> · <b>한국어</b> · <a href="README.fr.md">Français</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.uk.md">Українська</a> · <a href="README.ja.md">日本語</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.zh.md">简体中文</a> · <b>한국어</b> · <a href="README.fr.md">Français</a></p>
 
 <p align="center"><img src="docs/screenshots/taskbar.webp" alt="Normal 테마의 WinRust 바탕 화면: 상단의 어두운 바, 앱 아이콘, CPU 및 메모리 위젯, 깔끔한 Windows 11 배경" width="100%"></p>
 
@@ -57,7 +57,7 @@
 
 ## WinRust의 장점
 
-<p align="center"><b>185×</b> 빠른 검색 · <b>46 MB</b> 셸 메모리 · <b>9</b>가지 스타일 · <b>12</b>개 언어</p>
+<p align="center"><b>185×</b> 빠른 검색 · <b>46 MB</b> 셸 메모리 · <b>9</b>가지 스타일 · <b>13</b>개 언어</p>
 
 <table>
 <tr>
@@ -67,7 +67,7 @@
 </tr>
 <tr>
 <td width="33%" valign="top"><b>되돌릴 수 있음</b><br>변경 전에 기존 값을 저장하고 제거 시 복원합니다. 버튼 한 번으로 모두 제거됩니다.</td>
-<td width="33%" valign="top"><b>내 취향대로</b><br>Liquid Glass Oxid 도크(BETA)를 포함한 9가지 스타일과 저장한 외관, 자유로운 색상, 화면 가장자리 어디에나 두는 작업 표시줄, 12개 언어.</td>
+<td width="33%" valign="top"><b>내 취향대로</b><br>Liquid Glass Oxid 도크(BETA)를 포함한 9가지 스타일과 저장한 외관, 자유로운 색상, 화면 가장자리 어디에나 두는 작업 표시줄, 13개 언어.</td>
 <td width="33%" valign="top"><b>함께</b><br><a href="https://discord.gg/5H4r7kBsxP">Discord</a>에서 영어와 러시아어로 도움, 아이디어, 설정을 나눌 수 있습니다.</td>
 </tr>
 </table>
@@ -105,7 +105,7 @@ UAC에서 **다른 관리자 계정**의 암호를 입력하더라도 시작 프
 
 **수동 업데이트:** 릴리스 페이지에서 새 `WinRust.exe`를 다운로드해 관리자 권한으로 실행한 뒤 첫 화면에서 **Update…**를 누르세요. 설치된 구성 요소가 모두 체크되어 있으니 그대로 둘 항목만 체크를 해제하고 **Update**를 누르면 됩니다. 설정과 저장된 Windows 원래 값은 유지됩니다.
 
-설치 프로그램의 화면 모서리에서 언어를 선택할 수 있습니다. 영어, 러시아어, 일본어, 브라질 포르투갈어, 중국어 간체, 체코어, 스페인어, 독일어, 프랑스어, 터키어, 중국어 번체, 한국어를 지원합니다. 한국어 번역이 없는 문자열은 영어로 표시됩니다. 작업 표시줄의 톱니바퀴(**Bar settings → Language**)와 rust-settings의 개인 설정(**Interface language**)에서도 언어를 바꿀 수 있습니다. 선택한 언어는 `%ProgramData%\WinRust\lang.txt`에 저장됩니다 (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`). 실행 중인 WinRust 프로그램은 재시작 없이 1초 이내에 언어를 전환합니다. 메뉴나 열 제목처럼 창을 열 때 만들어지는 일부 텍스트는 해당 창을 다시 열어야 반영됩니다.
+설치 프로그램의 화면 모서리에서 언어를 선택할 수 있습니다. 영어, 러시아어, 일본어, 브라질 포르투갈어, 중국어 간체, 체코어, 스페인어, 독일어, 프랑스어, 터키어, 중국어 번체, 한국어, 우크라이나어를 지원합니다. 한국어 번역이 없는 문자열은 영어로 표시됩니다. 작업 표시줄의 톱니바퀴(**Bar settings → Language**)와 rust-settings의 개인 설정(**Interface language**)에서도 언어를 바꿀 수 있습니다. 선택한 언어는 `%ProgramData%\WinRust\lang.txt`에 저장됩니다 (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`, `uk`). 실행 중인 WinRust 프로그램은 재시작 없이 1초 이내에 언어를 전환합니다. 메뉴나 열 제목처럼 창을 열 때 만들어지는 일부 텍스트는 해당 창을 다시 열어야 반영됩니다.
 
 </details>
 
@@ -322,7 +322,7 @@ src/            설치 프로그램 (plugin-launcher.exe)
   main.rs         플러그인 표 PLUGINS: 이름, 문구, 설치/제거 함수, 아이콘
   install/        각 플러그인이 변경하는 항목과 복구 방법 (플러그인별 파일)
   cli.rs, ui.rs   같은 설치 함수를 호출하는 명령줄과 창 UI
-common/         winrust-common: 언어 전환(t!/tf!: 12개 언어), UI 스타일/팔레트, reg.exe 출력 파서, NTFS MFT 리더
+common/         winrust-common: 언어 전환(t!/tf!: 13개 언어), UI 스타일/팔레트, reg.exe 출력 파서, NTFS MFT 리더
 plugins/        각 플러그인의 소스, 플러그인마다 별도 크레이트
 ReShell/        reshell (바탕 화면 단축키, topbar 안전장치), topbar와 함께 제공
 payload.txt     설치 프로그램에 포함할 실행 파일 및 빌드 결과 경로
@@ -333,7 +333,7 @@ scripts/        빌드, 업데이트, 릴리스 스크립트
 
 ### 언어 추가
 
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")`와 `tf!(…)`는 현재 언어에 맞는 문구를 반환합니다. 러시아어와 영어는 필수이고 나머지는 선택 사항이며(`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`), 없으면 영어 문구를 표시합니다. 언어 목록은 `common/src/lib.rs`의 `Lang` enum에 있습니다.
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어", uk: "українська")`와 `tf!(…)`는 현재 언어에 맞는 문구를 반환합니다. 러시아어와 영어는 필수이고 나머지는 선택 사항이며(`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`, `uk:`), 없으면 영어 문구를 표시합니다. 언어 목록은 `common/src/lib.rs`의 `Lang` enum에 있습니다.
 
 ### 빌드
 

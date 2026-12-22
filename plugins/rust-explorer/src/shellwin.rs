@@ -15,8 +15,6 @@ use windows::{
     },
 };
 
-/// Posted to the window when the shell wants a file selected: lp = Box<PathBuf>. The shell calls us on an RPC thread, so the UI does the work.
-pub const WM_SHELL_SELECT: u32 = WM_APP + 6;
 
 struct Reg { sw: IShellWindows, cookie: i32, live: bool, desktop_pidl: bool } // live: the window whose folder changes (not a stand-in)
 thread_local! { static REG: RefCell<Vec<Reg>> = const { RefCell::new(Vec::new()) }; }
@@ -197,7 +195,7 @@ impl IShellView_Impl for View_Impl {
             let exe = std::env::current_exe().map_err(|_| E_FAIL)?;
             std::process::Command::new(exe).raw_arg(format!("/select,\"{}\"", path.display())).spawn().map_err(|_| E_FAIL)?;
         } else {
-            unsafe { PostMessageW(Some(HWND(self.hwnd as *mut c_void)), WM_SHELL_SELECT, WPARAM(0), LPARAM(Box::into_raw(Box::new(path)) as isize))? };
+            crate::wm::SHELL_SELECT.post(self.hwnd, path).map_err(|_| E_FAIL)?;
         }
         Ok(())
     }

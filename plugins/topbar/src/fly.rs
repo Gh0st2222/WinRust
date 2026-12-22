@@ -11,6 +11,7 @@ pub(crate) mod menus; // the bar's right-click menu; its labels are shown in the
 mod admin;
 pub(super) use admin::{Launcher, start_admin_key};
 mod draw;
+pub(crate) use draw::win7;
 mod ime;
 mod reads;
 use reads::ReadSlot;
@@ -40,6 +41,7 @@ pub enum Kind {
     Cal,
     Start,
     Menu, // right-click menu of the bar
+    Tools, // Win7: the dropdown strip of Search, Task View, Recycle Bin and the gear
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -84,6 +86,8 @@ enum Act {
     PinGroupTitle, // editable group title inside an open Pinned Group card
     PinGroupMember(usize), // member tile inside an open Pinned Group card
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down, 4 hibernate
+    PowerMenu,   // Win7 Start: the shut-down button's arrow opens the power menu
+    PowerMenuClose, // Win7 Start: a click beside the open power menu closes it
     PowerGo(u8), // the question that follows a power button: yes
     PowerNo,     // ...and no
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
@@ -91,6 +95,7 @@ enum Act {
     Store,      // the mod store banner, always at the top of Start
     Fav(usize), // a favourite of Start's quick access row (macOS style): index into APPS
     Link(u8),   // a place or a tool at the right of Start (macOS style): index into START_LINKS
+    Tool(i32),  // Win7 tools dropdown: the bar key of the tool (SEARCH, TASKVIEW, TRASH, GEAR)
 }
 
 struct Net {
@@ -175,6 +180,7 @@ thread_local! {
     static MENU_X: Cell<i32> = const { Cell::new(0) };
     static CAL_MINI: Cell<bool> = const { Cell::new(false) }; // the calendar shows the month alone (opened from the island's date)
     static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..4 (the power index) while Start asks "really?", else -1
+    static POWER_MENU: Cell<bool> = const { Cell::new(false) }; // Win7 Start: the shut-down button's arrow opened the power menu
     static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
     static FIN_TOP: Cell<bool> = const { Cell::new(false) }; // fixed top rather than fixed bottom on resize
     static ICON_WAIT: Cell<bool> = const { Cell::new(false) }; // ICON_TIMER runs on the open panel
@@ -459,6 +465,20 @@ fn power_rects(w: i32, h: i32) -> Vec<(RECT, Act)> {
     pw.iter().enumerate().map(|(i, &p)| (r(w - 16 - n * 44 + 44 * i as i32, h - 52, w - 16 - n * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(p))).collect()
 }
 
+/// Win7 Start's left-column rows: (pinned rows, total rows). Pins show only while nothing is typed.
+fn win7_rows() -> (usize, usize) {
+    let q_empty = QUERY.with_borrow(|q| q.is_empty());
+    let pin_n = if q_empty { lock_pins().items.len() } else { 0 };
+    (pin_n, pin_n + filtered().len())
+}
+
+/// Largest Win7 Start scroll offset (logical px) for the current rows and the real panel height.
+fn win7_max_scroll() -> i32 {
+    let (_, h) = size(Kind::Start);
+    let (_, total) = win7_rows();
+    win7::max_scroll(h, total)
+}
+
 fn rects(k: Kind) -> Vec<(RECT, Act)> {
     let (w, h) = size(k);
     match k {
@@ -577,8 +597,51 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             });
             v
         }
+        Kind::Tools => crate::tools_keys().iter().enumerate().map(|(i, &key)| (win7::tool_rect(i), Act::Tool(key))).collect(),
         Kind::Start => {
-            let mut v = if crate::mac() {
+            let mut v = if style() == i18n::style::Style::Win7 {
+                // Win7 two-column Start: left column rows, search box, right column links, shut-down split button.
+                let sy = SCROLL_Y.get();
+                let mut nodes_v = Vec::new();
+                let (pin_n, total_rows) = win7_rows();
+                for i in 0..total_rows {
+                    let Some(rc) = win7::row_clip(win7::left_row(i, sy), h) else { continue };
+                    if i < pin_n {
+                        nodes_v.push((rc, Act::PinItem(i)));
+                    } else {
+                        nodes_v.push((rc, Act::App(i - pin_n)));
+                    }
+                }
+                // Search box at the bottom of the left column — only the glyph button opens OSK.
+                if show_start_search() { nodes_v.push((win7::keyboard_rect(h), Act::Keyboard)); }
+                // Right column links, as many as clear the shut-down button.
+                for (j, &li) in win7_links(h).iter().enumerate() {
+                    nodes_v.push((win7::link_rect(j, w), Act::Link(li as u8)));
+                }
+                // Shut-down split button at bottom right; while Start asks "really?" its two buttons take its place.
+                if asks_power() {
+                    let (cancel, go) = win7::confirm_rects(w, h);
+                    nodes_v.push((cancel, Act::PowerNo));
+                    nodes_v.push((go, Act::PowerGo(CONFIRM.get() as u8)));
+                } else {
+                    nodes_v.push((win7::shutdown_main_rect(w, h), Act::Power(3)));
+                    nodes_v.push((win7::shutdown_arrow_rect(w, h), Act::PowerMenu));
+                }
+                // The power menu, while open, lies over the panel; a click anywhere else closes it.
+                if POWER_MENU.get() && !asks_power() {
+                    let pw = power_order();
+                    let n = win7::power_menu_rows(w, h, pw.len());
+                    if n > 0 {
+                        nodes_v.push((r(0, 0, w, h), Act::PowerMenuClose));
+                        let menu = win7::power_menu_rect(w, h, n);
+                        for (i, &p) in pw.iter().take(n).enumerate() {
+                            nodes_v.push((win7::power_menu_row(menu, i), Act::Power(p)));
+                        }
+                        nodes_v.push((win7::shutdown_arrow_rect(w, h), Act::PowerMenu)); // the arrow toggles the menu shut
+                    }
+                }
+                nodes_v
+            } else if crate::mac() {
                 let f = filtered();
                 let s = SCROLL.get();
                 let indent = if grid() { 0 } else { sc(FOLDER_HALF_ICON) };
@@ -625,26 +688,43 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 }
                 nodes_v
             };
-            if store_on() {
-                v.push((r(20, 66, w - 20, 118), Act::Store));
+            if style() != i18n::style::Style::Win7 {
+                if store_on() {
+                    v.push((r(20, start_top(), w - 20, start_top() + 52), Act::Store));
+                }
+                if crate::mac() {
+                    v.push((r(12, h - 54, (w - 16 - power_order().len() as i32 * 44 - 12).min(12 + 220), h - 10), Act::Settings("ms-settings:yourinfo"))); // who is signed in
+                }
+                if links_on() {
+                    let top = fav_y() + fav_h() + LINK_PAD;
+                    v.extend(links().into_iter().enumerate().map(|(j, i)| (r(w - SIDE_W, top + LINK_H * j as i32, w - 12, top + LINK_H * (j as i32 + 1)), Act::Link(i as u8))));
+                }
+                v.extend(power_rects(w, h));
+                if show_start_search() { v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); } // inside the search field, at its right end
+                if fav_on() {
+                    let tw = (w - 32) / FAV_N as i32;
+                    v.extend(favorites().into_iter().enumerate().map(|(j, ai)| {
+                        let (c, top) = ((j % FAV_N) as i32, fav_y() + FAV_ROW * (j / FAV_N) as i32);
+                        (r(16 + tw * c, top + 2, 16 + tw * (c + 1), top + FAV_H - 8), Act::Fav(ai))
+                    }));
+                }
+                if !crate::mac() && QUERY.with_borrow(|q| q.is_empty()) {
+                    if let Some((og, _, members)) = open_group_snapshot() {
+                        let vis_rows = group_visible_rows(h, members.len());
+                        let card = group_card_rect(w, h, members.len());
+                        v.push((r(0, 0, w, h), Act::PinGroupBackdrop));
+                        v.push((card, Act::PinGroupCard));
+                        v.push((group_title_rect(card), Act::PinGroupTitle));
+                        for j in 0..members.len() {
+                            if let Some(mrc) = group_member_rect(card, j, og.scroll_row, vis_rows) {
+                                v.push((mrc, Act::PinGroupMember(j)));
+                            }
+                        }
+                    }
+                }
             }
-            if crate::mac() {
-                v.push((r(12, h - 54, (w - 16 - power_order().len() as i32 * 44 - 12).min(12 + 220), h - 10), Act::Settings("ms-settings:yourinfo"))); // who is signed in
-            }
-            if links_on() {
-                let top = fav_y() + fav_h() + LINK_PAD;
-                v.extend(links().into_iter().enumerate().map(|(j, i)| (r(w - SIDE_W, top + LINK_H * j as i32, w - 12, top + LINK_H * (j as i32 + 1)), Act::Link(i as u8))));
-            }
-            v.extend(power_rects(w, h));
-            v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
-            if fav_on() {
-                let tw = (w - 32) / FAV_N as i32;
-                v.extend(favorites().into_iter().enumerate().map(|(j, ai)| {
-                    let (c, top) = ((j % FAV_N) as i32, fav_y() + FAV_ROW * (j / FAV_N) as i32);
-                    (r(16 + tw * c, top + 2, 16 + tw * (c + 1), top + FAV_H - 8), Act::Fav(ai))
-                }));
-            }
-            if !crate::mac() && QUERY.with_borrow(|q| q.is_empty()) {
+            // Win7: the open group card lies over the two columns, so its hit rects come last (act_at searches backwards).
+            if style() == i18n::style::Style::Win7 && QUERY.with_borrow(|q| q.is_empty()) {
                 if let Some((og, _, members)) = open_group_snapshot() {
                     let vis_rows = group_visible_rows(h, members.len());
                     let card = group_card_rect(w, h, members.len());
@@ -930,13 +1010,14 @@ fn map_coord(v: i32, from_lo: i32, from_hi: i32, to_lo: i32, to_hi: i32) -> i32 
 
 /// Runs `f` in PER_MONITOR_AWARE_V2 at the main bar monitor's live DPI, passing its real physical rect and `barmon::rect()`.
 unsafe fn at_main_bar<R>(f: impl FnOnce([i32; 4], [i32; 4]) -> R) -> R {
-    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow};
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext};
     let sys_mon = crate::barmon::rect();
     let bar_hw = crate::BAR.load(Relaxed) as HWND;
     let ctx = SetThreadDpiAwarenessContext(-4isize as _); // PER_MONITOR_AWARE_V2
+    // not MonitorFromWindow(bar): an auto-hidden bar waits past its monitor's edge, which may be on another monitor
     let hmon = if !bar_hw.is_null() && IsWindow(bar_hw) != 0 {
-        MonitorFromWindow(bar_hw, MONITOR_DEFAULTTONEAREST)
+        crate::barmon::hmon()
     } else {
         MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
     };
@@ -1103,17 +1184,30 @@ pub fn preview_start(mut catalog: Option<std::thread::JoinHandle<()>>) {
 }
 
 /// Screen x of a horizontal flyout (`w` px wide) anchored to a bar at `[bar_x, bar_x + bar_w)` on a screen `sw` px wide.
-/// Right-side flyouts (Quick, Wi-Fi, Calendar) align to the bar's right edge, left-aligned Start aligns to its left edge,
-/// and centered Start aligns to the bar's center — covering full-width bars, floating docks, Oxid, and content-fitted bars.
+/// Right-side flyouts (Quick, Wi-Fi, Calendar) align to the bar's right edge, left-aligned Start and the Win7 tools strip
+/// align to its left edge, and centered Start aligns to the bar's center — covering full-width bars, floating docks, Oxid,
+/// and content-fitted bars.
 fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_left: bool, menu_x: i32, margin: i32) -> i32 {
     let hi = sw - w - margin;
     let raw = match k {
-        Kind::Start if start_left => bar_x,
-        Kind::Start => bar_x + (bar_w - w) / 2,
+        Kind::Start | Kind::Tools if start_left => bar_x,
+        Kind::Start | Kind::Tools => bar_x + (bar_w - w) / 2,
         Kind::Menu => menu_x,
         Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal => bar_x + bar_w - w,
     };
     raw.min(hi).max(margin)
+}
+
+/// Window region for the Win7 Start panel: rounded corners on the screen side, square corners where it sits on the bar.
+unsafe fn start_region(w: i32, h: i32) -> HRGN {
+    let rad = rr(12).max(2);
+    let round = CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2);
+    let square = if at_top() { CreateRectRgn(0, 0, w + 1, rad) } else { CreateRectRgn(0, h - rad, w + 1, h + 1) };
+    let out = CreateRectRgn(0, 0, 0, 0);
+    CombineRgn(out, round, square, RGN_OR);
+    DeleteObject(round);
+    DeleteObject(square);
+    out
 }
 
 fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
@@ -1141,6 +1235,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         PASS.set(None);
         NOTE.set(String::new());
         CONFIRM.set(-1);
+        POWER_MENU.set(false);
         OVER.set(None);
         if k == Kind::Cal {
             let t = display_now();
@@ -1202,6 +1297,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         // Compute geometry and create the flyout in PER_MONITOR_AWARE_V2 at the main bar monitor's live DPI:
         // topbar is system-DPI-aware, so after a live display-scale change barmon::rect() is virtualized while
         // the flyout window itself runs in physical pixels at the new DPI.
+        let w7 = win7() && k == Kind::Start;
         let hw = at_main_bar(|mon, sys_mon| {
             let [ml, mt, mr, mb] = mon;
             let (sw, sh) = (mr - ml, mb - mt);
@@ -1218,7 +1314,8 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
                 let br = map_coord(sys_bx + sys_bw, sys_mon[0], sys_mon[2], ml, mr);
                 let bw = (br - bx).max(1);
                 let menu_x = map_coord(MENU_X.get(), sys_mon[0], sys_mon[2], ml, mr) - w / 2;
-                ml + flyout_x(k, w, sw, bx - ml, bw, i18n::style::start_left() || i18n::style::align_left(), menu_x - ml, sc(8))
+                // Win7 Start hugs the screen's left edge; the other flyouts keep their 8 px air.
+                ml + flyout_x(k, w, sw, bx - ml, bw, i18n::style::start_left() || i18n::style::align_left(), menu_x - ml, if w7 { 0 } else { sc(8) })
             };
             // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
             // showed on a side bar (#271)
@@ -1228,9 +1325,9 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             } else if vert() {
                 (mb - sc(8) - h).max(mt + sc(8))
             } else if at_top() {
-                mt + bh + sc(8)
+                mt + bh + if w7 { 0 } else { sc(8) }
             } else {
-                (bar_top_y - sc(8) - h).max(mt + sc(8))
+                (bar_top_y - if w7 { 0 } else { sc(8) } - h).max(mt + sc(8))
             };
             let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if glass { 0 } else { WS_EX_LAYERED }, class.as_ptr(), null(), WS_POPUP, x, if animate { fy + sc(14) } else { fy }, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             if hw.is_null() { return null_mut(); }
@@ -1260,7 +1357,8 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             T0.set(now_ms());
             ICON_WAIT.set(false);
             if !glass {
-                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+                let rgn = if w7 { start_region(w, h) } else { CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)) };
+                SetWindowRgn(hw, rgn, 1);
             }
             FH.set(hw);
             FLY.set(Some(k));
@@ -1280,7 +1378,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             enqueue_missing_icons();
             T0.set(now_ms()); // start the fade with the complete list
         }
-        if k == Kind::Start || glass {
+        if k == Kind::Start || k == Kind::Tools || glass {
             // The fade changes only opacity and position. Draw Start before it begins.
             // Glass: a layered window gets no paint message for being shown, so every panel but Start stayed empty
             // until its once-a-second refresh came round: up to a second of nothing after the click.
@@ -1450,7 +1548,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 None => {
                     // no answer from the radio list (still reading, or Windows hides it from us): do not sit silent, show Windows' page
                     crate::quick::refresh();
-                    NOTE.set(t!("Нет данных о Bluetooth, открываю параметры", "No Bluetooth state, opening Settings", ja: "Bluetooth の状態を取得できません。設定を開きます", pt: "Sem estado do Bluetooth, abrindo as Configurações", zh: "无法获取蓝牙状态，正在打开设置", es: "Sin estado de Bluetooth; abriendo Configuración", de: "Kein Bluetooth-Status, Einstellungen werden geöffnet", fr: "État Bluetooth indisponible, ouverture des Paramètres", tr: "Bluetooth durumu alınamadı, Ayarlar açılıyor", tw: "無法取得藍牙狀態，正在開啟設定").into());
+                    NOTE.set(t!("Нет данных о Bluetooth, открываю параметры", "No Bluetooth state, opening Settings", ja: "Bluetooth の状態を取得できません。設定を開きます", pt: "Sem estado do Bluetooth, abrindo as Configurações", zh: "无法获取蓝牙状态，正在打开设置", es: "Sin estado de Bluetooth; abriendo Configuración", de: "Kein Bluetooth-Status, Einstellungen werden geöffnet", fr: "État Bluetooth indisponible, ouverture des Paramètres", tr: "Bluetooth durumu alınamadı, Ayarlar açılıyor", tw: "無法取得藍牙狀態，正在開啟設定", uk: "Немає даних про Bluetooth, відкриваю параметри").into());
                     open(&wide("ms-settings:bluetooth"));
                     close();
                 }
@@ -1465,10 +1563,10 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 let (nar, mag) = (crate::quick::running("Narrator.exe"), crate::quick::running("Magnify.exe"));
                 let (sticky, filter) = (crate::quick::sticky_keys(), crate::quick::filter_keys());
                 let items = vec![
-                    MItem::new(t!("Экранный диктор", "Narrator", ja: "ナレーター", pt: "Narrador", zh: "讲述人", es: "Narrador", de: "Sprachausgabe", fr: "Narrateur", tr: "Ekran Okuyucusu", tw: "朗讀程式")).hint("Win+Ctrl+Enter").on(nar),
-                    MItem::new(t!("Экранная лупа", "Magnifier", ja: "拡大鏡", pt: "Lupa", zh: "放大镜", es: "Lupa", de: "Bildschirmlupe", fr: "Loupe", tr: "Büyüteç", tw: "放大鏡")).hint("Win +/Esc").on(mag),
-                    MItem::new(t!("Залипание клавиш", "Sticky keys", ja: "固定キー機能", pt: "Teclas de Aderência", zh: "粘滞键", es: "Teclas especiales", de: "Einrastfunktion", fr: "Touches rémanentes", tr: "Yapışkan Tuşlar", tw: "相黏鍵")).on(sticky).sep(),
-                    MItem::new(t!("Фильтрация ввода", "Filter keys", ja: "フィルター キー機能", pt: "Teclas de Filtro", zh: "筛选键", es: "Teclas filtro", de: "Anschlagverzögerung", fr: "Touches filtres", tr: "Filtre Tuşları", tw: "篩選鍵")).on(filter),
+                    MItem::new(t!("Экранный диктор", "Narrator", ja: "ナレーター", pt: "Narrador", zh: "讲述人", es: "Narrador", de: "Sprachausgabe", fr: "Narrateur", tr: "Ekran Okuyucusu", tw: "朗讀程式", uk: "Екранний диктор")).hint("Win+Ctrl+Enter").on(nar),
+                    MItem::new(t!("Экранная лупа", "Magnifier", ja: "拡大鏡", pt: "Lupa", zh: "放大镜", es: "Lupa", de: "Bildschirmlupe", fr: "Loupe", tr: "Büyüteç", tw: "放大鏡", uk: "Екранна лупа")).hint("Win +/Esc").on(mag),
+                    MItem::new(t!("Залипание клавиш", "Sticky keys", ja: "固定キー機能", pt: "Teclas de Aderência", zh: "粘滞键", es: "Teclas especiales", de: "Einrastfunktion", fr: "Touches rémanentes", tr: "Yapışkan Tuşlar", tw: "相黏鍵", uk: "Залипання клавіш")).on(sticky).sep(),
+                    MItem::new(t!("Фильтрация ввода", "Filter keys", ja: "フィルター キー機能", pt: "Teclas de Filtro", zh: "筛选键", es: "Teclas filtro", de: "Anschlagverzögerung", fr: "Touches filtres", tr: "Filtre Tuşları", tw: "篩選鍵", uk: "Фільтрація вводу")).on(filter),
                 ];
                 menu(pt.x, None, items, move |i| match i {
                     0 => keys(&[VK_LWIN, VK_CONTROL, VK_RETURN]),
@@ -1484,7 +1582,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             6 => match crate::quick::hotspot() {
                 Some(on) => crate::quick::set_hotspot(!on),
                 None => {
-                    NOTE.set(t!("Нет подключения к интернету для раздачи, открываю параметры", "No internet connection to share, opening Settings", ja: "共有できるインターネット接続がありません。設定を開きます", pt: "Sem conexão com a internet para compartilhar, abrindo as Configurações", zh: "没有可共享的互联网连接，正在打开设置", es: "No hay conexión a internet para compartir, abriendo Configuración", de: "Keine Internetverbindung zum Teilen, Einstellungen werden geöffnet", fr: "Aucune connexion Internet à partager, ouverture des Paramètres", tr: "Paylaşılacak internet bağlantısı yok, Ayarlar açılıyor", tw: "沒有可分享的網際網路連線，正在開啟設定").into());
+                    NOTE.set(t!("Нет подключения к интернету для раздачи, открываю параметры", "No internet connection to share, opening Settings", ja: "共有できるインターネット接続がありません。設定を開きます", pt: "Sem conexão com a internet para compartilhar, abrindo as Configurações", zh: "没有可共享的互联网连接，正在打开设置", es: "No hay conexión a internet para compartir, abriendo Configuración", de: "Keine Internetverbindung zum Teilen, Einstellungen werden geöffnet", fr: "Aucune connexion Internet à partager, ouverture des Paramètres", tr: "Paylaşılacak internet bağlantısı yok, Ayarlar açılıyor", tw: "沒有可分享的網際網路連線，正在開啟設定", uk: "Немає підключення до інтернету для роздачі, відкриваю параметри").into());
                     open(&wide("ms-settings:network-mobilehotspot"));
                     close();
                 }
@@ -1503,7 +1601,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
             9 => {
                 if !crate::quick::toggle_vpn() {
-                    NOTE.set(t!("VPN не настроен, открываю параметры", "No VPN set up, opening Settings", ja: "VPN が設定されていません。設定を開きます", pt: "Nenhuma VPN configurada, abrindo Configurações", zh: "未设置 VPN，正在打开设置", es: "No hay ninguna VPN configurada, abriendo Configuración", de: "Kein VPN eingerichtet, Einstellungen werden geöffnet", fr: "Aucun VPN configuré, ouverture des Paramètres", tr: "VPN ayarlanmamış, Ayarlar açılıyor", tw: "未設定 VPN，正在開啟設定").into());
+                    NOTE.set(t!("VPN не настроен, открываю параметры", "No VPN set up, opening Settings", ja: "VPN が設定されていません。設定を開きます", pt: "Nenhuma VPN configurada, abrindo Configurações", zh: "未设置 VPN，正在打开设置", es: "No hay ninguna VPN configurada, abriendo Configuración", de: "Kein VPN eingerichtet, Einstellungen werden geöffnet", fr: "Aucun VPN configuré, ouverture des Paramètres", tr: "VPN ayarlanmamış, Ayarlar açılıyor", tw: "未設定 VPN，正在開啟設定", uk: "VPN не налаштовано, відкриваю параметри").into());
                     open(&wide("ms-settings:network-vpn"));
                     close();
                 }
@@ -1514,7 +1612,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             let mut pt: POINT = zeroed();
             GetCursorPos(&mut pt);
             let now = if crate::quick::night_light() == Some(true) { crate::quick::night_kelvin() } else { 0 };
-            let mut items = vec![MItem::new(t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉")).on(now == 0)];
+            let mut items = vec![MItem::new(t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉", uk: "Вимк.")).on(now == 0)];
             items.extend(crate::quick::NIGHT_STEPS.iter().map(|&k| MItem::new(night_step_label(k)).on(now == k)));
             items[1].sep = true;
             // WinRust Settings takes a moment to switch it: not on the panel's thread
@@ -1563,6 +1661,10 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 act();
             }
         }
+        Act::Tool(key) => {
+            close_now();
+            crate::click(key, true, false);
+        }
         Act::Settings(u) => {
             open(&wide(u));
             close();
@@ -1576,7 +1678,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             if open_store() {
                 close();
             } else {
-                note(t!("Магазин модов работает вместе с поиском rust-search: установите его в WinRust", "The mod store comes with rust-search: install it from WinRust", ja: "MOD ストアは rust-search と一緒に動作します: WinRust でインストールしてください", pt: "A loja de mods vem com o rust-search: instale-o pela WinRust", zh: "模组商店需要 rust-search：请在 WinRust 中安装", es: "La tienda de mods viene con rust-search: instálalo desde WinRust", de: "Der Mod-Store gehört zu rust-search: Installieren Sie es über WinRust", fr: "La boutique de mods est fournie avec rust-search : installez-le depuis WinRust", tr: "Mod mağazası rust-search ile gelir; WinRust üzerinden yükle", tw: "模組商店隨附於 rust-search：請從 WinRust 安裝"));
+                note(t!("Магазин модов работает вместе с поиском rust-search: установите его в WinRust", "The mod store comes with rust-search: install it from WinRust", ja: "MOD ストアは rust-search と一緒に動作します: WinRust でインストールしてください", pt: "A loja de mods vem com o rust-search: instale-o pela WinRust", zh: "模组商店需要 rust-search：请在 WinRust 中安装", es: "La tienda de mods viene con rust-search: instálalo desde WinRust", de: "Der Mod-Store gehört zu rust-search: Installieren Sie es über WinRust", fr: "La boutique de mods est fournie avec rust-search : installez-le depuis WinRust", tr: "Mod mağazası rust-search ile gelir; WinRust üzerinden yükle", tw: "模組商店隨附於 rust-search：請從 WinRust 安裝", uk: "Магазин модів працює разом із пошуком rust-search: встановіть його у WinRust"));
             }
         }
         Act::CalPrev | Act::CalNext => {
@@ -1616,7 +1718,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 start_connecting(&ssid);
             } else if !secure {
                 NETS.with_borrow(|l| wifi_join(&l[i], ""));
-            } else if matches!(auth, 4 | 7 | 8 | 9) {
+            } else if matches!(auth, 4 | 7 | 9) {
                 PASS.set(Some((i, String::new())));
             } else {
                 open(&wide("ms-settings:network-wifi"));
@@ -1629,7 +1731,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 with_iface(&g, |h, g| _ = WlanDisconnect(h, g, null()));
             }
             CONNECTING.set(None);
-            NOTE.set(t!("Отключено", "Disconnected", ja: "切断", pt: "Desconectado", zh: "已断开", es: "Desconectado", de: "Getrennt", fr: "Déconnecté", tr: "Bağlı değil", tw: "已中斷連線").into());
+            NOTE.set(t!("Отключено", "Disconnected", ja: "切断", pt: "Desconectado", zh: "已断开", es: "Desconectado", de: "Getrennt", fr: "Déconnecté", tr: "Bağlı değil", tw: "已中斷連線", uk: "Відключено").into());
             networks_changed();
         }
         Act::Ctx(j) => {
@@ -1672,10 +1774,46 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::PinGroupTitle => {
             start_group_rename(FH.get(), rect, x);
         }
-        Act::PinItem(_) | Act::PinGroupMember(_) => {}
+        Act::PinItem(idx) => {
+            // In Win7 style Start, a pin item is a left-column row: open its app, or open its group card for a group.
+            // Non-Win7 styles activate pins on mouse-up via activate_pin_item in finish_pin_drag.
+            if style() == i18n::style::Style::Win7 {
+                let item = lock_pins().items.get(idx).cloned();
+                match item {
+                    Some(crate::start_pins::StartItem::App(path)) => {
+                        launch_path(&path);
+                        close();
+                    }
+                    Some(crate::start_pins::StartItem::Group { .. }) => {
+                        POWER_MENU.set(false);
+                        open_pin_group_at(idx, rect);
+                    }
+                    None => {}
+                }
+            }
+        }
+        Act::PinGroupMember(_) => {}
+        Act::PowerMenu => {
+            // Win7 Start's shut-down arrow: open or close the power menu above the button.
+            if style() == i18n::style::Style::Win7 {
+                let (w, h) = size(Kind::Start);
+                let open = !POWER_MENU.get() && win7::power_menu_rows(w, h, power_order().len()) > 0;
+                POWER_MENU.set(open);
+                CONFIRM.set(-1);
+                OVER.set(None);
+                if open {
+                    close_pin_group(FH.get(), true);
+                }
+            }
+        }
+        Act::PowerMenuClose => {
+            POWER_MENU.set(false);
+            OVER.set(None);
+        }
         // lock, sleep, hibernate, restart and shut down ask first (two buttons in place of the icons); nothing happens
         // before the red one is pressed
         Act::Power(p) if !crate::mac() => {
+            POWER_MENU.set(false);
             CONFIRM.set(p as i32);
             OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
         }
@@ -1747,6 +1885,7 @@ impl QuickState {
 
 unsafe fn query_changed(hw: HWND) {
     close_pin_group(hw, false);
+    POWER_MENU.set(false);
     cancel_pin_drag(true);
     QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
     SCROLL.set(0);
@@ -1794,7 +1933,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         RADIOS_CHANGED if matches!(k, Kind::Quick | Kind::Bt) => {
             if crate::quick::take_radio_denied() {
                 // the radio refused the switch, it was not lost: say so and show the page that holds the setting
-                NOTE.set(t!("Windows не разрешает приложениям управлять радио, открываю параметры", "Windows does not let apps control radios, opening Settings", ja: "Windows がアプリによる無線の操作を許可していません。設定を開きます", pt: "O Windows não permite que aplicativos controlem os rádios, abrindo as Configurações", zh: "Windows 不允许应用控制无线电，正在打开设置", es: "Windows no permite que las aplicaciones controlen las radios; abriendo Configuración", de: "Windows lässt Apps die Funkgeräte nicht steuern, Einstellungen werden geöffnet", fr: "Windows n’autorise pas les applications à contrôler les radios, ouverture des Paramètres", tr: "Windows uygulamaların telsizleri denetlemesine izin vermiyor, Ayarlar açılıyor", tw: "Windows 不允許應用程式控制無線電，正在開啟設定").into());
+                NOTE.set(t!("Windows не разрешает приложениям управлять радио, открываю параметры", "Windows does not let apps control radios, opening Settings", ja: "Windows がアプリによる無線の操作を許可していません。設定を開きます", pt: "O Windows não permite que aplicativos controlem os rádios, abrindo as Configurações", zh: "Windows 不允许应用控制无线电，正在打开设置", es: "Windows no permite que las aplicaciones controlen las radios; abriendo Configuración", de: "Windows lässt Apps die Funkgeräte nicht steuern, Einstellungen werden geöffnet", fr: "Windows n’autorise pas les applications à contrôler les radios, ouverture des Paramètres", tr: "Windows uygulamaların telsizleri denetlemesine izin vermiyor, Ayarlar açılıyor", tw: "Windows 不允許應用程式控制無線電，正在開啟設定", uk: "Windows не дозволяє програмам керувати радіомодулями, відкриваю параметри").into());
                 open(&wide("ms-settings:privacy-radios"));
                 close();
                 return 0;
@@ -1950,7 +2089,11 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     TILE_GRAB.set(Some((i, (x, y), (x, y))));
                     SetCapture(hw);
                 } else if let Act::PinItem(idx) = a {
-                    PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Top(idx), down: (x, y), cur: (x, y), active: false, dirty: false }));
+                    if style() == i18n::style::Style::Win7 {
+                        run_act(a, rc, x);
+                    } else {
+                        PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Top(idx), down: (x, y), cur: (x, y), active: false, dirty: false }));
+                    }
                 } else if let Act::PinGroupMember(member) = a {
                     commit_group_rename(hw);
                     if let Some(og) = OPEN_PIN_GROUP.get() {
@@ -1992,13 +2135,13 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         app_menu_path(hw, &path, x, y);
                     }
                 }
-                (Kind::Start, Some((_, Act::Power(1)))) => {
+                (Kind::Start, Some((_, Act::Power(1)))) if style() != i18n::style::Style::Win7 => {
                     let mut at = POINT { x, y };
                     ClientToScreen(hw, &mut at);
                     crate::sleep_menu(if vert() { at.y } else { at.x });
                     return 0;
                 }
-                (Kind::Start, Some((_, Act::Power(2)))) => {
+                (Kind::Start, Some((_, Act::Power(2)))) if style() != i18n::style::Style::Win7 => {
                     let mut at = POINT { x, y };
                     ClientToScreen(hw, &mut at);
                     crate::restart_menu(if vert() { at.y } else { at.x });
@@ -2070,6 +2213,12 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     let st = if grid() { GRID_COLS } else { 2 };
                     SCROLL.set(if up { SCROLL.get().saturating_sub(st) } else { (SCROLL.get() + st).min(scroll_max()) });
                     InvalidateRect(hw, null(), 0);
+                } else if style() == i18n::style::Style::Win7 && !(OPEN_PIN_GROUP.get().is_some() && QUERY.with_borrow(|q| q.is_empty())) {
+                    let max_y = win7_max_scroll();
+                    let cur = SCROLL_Y.get();
+                    SCROLL_Y.set(if up { (cur - WHEEL_STEP).max(0) } else { (cur + WHEEL_STEP).min(max_y) });
+                    clear_tile_glide();
+                    InvalidateRect(hw, null(), 0);
                 } else if OPEN_PIN_GROUP.get().is_some() {
                     if scroll_pin_group(up) {
                         InvalidateRect(hw, null(), 0);
@@ -2104,6 +2253,16 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     }
                     return 0;
                 }
+            } else if style() == i18n::style::Style::Win7 && !(OPEN_PIN_GROUP.get().is_some() && QUERY.with_borrow(|q| q.is_empty())) {
+                if let Some(dy) = winrust_common::touch::vertical_pan_logical(hw, lp, crate::sc(96).max(96) as u32) {
+                    if dy != 0 {
+                        let max_y = win7_max_scroll();
+                        SCROLL_Y.set(SCROLL_Y.get().saturating_add(dy).clamp(0, max_y));
+                        clear_tile_glide();
+                        InvalidateRect(hw, null(), 0);
+                    }
+                    return 0;
+                }
             } else if OPEN_PIN_GROUP.get().is_some() {
                 if let Some(steps) = winrust_common::touch::vertical_pan_steps(hw, lp, step) {
                     let mut changed = false;
@@ -2129,6 +2288,11 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 REM_TEXT.set(String::new()); // Esc clears the field first, the next one closes
             } else if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
                 close_pin_group(hw, false); // Esc closes the group pop-up (and cancels any rename)
+            } else if k == Kind::Start && POWER_MENU.get() {
+                POWER_MENU.set(false); // Esc closes the power menu first
+            } else if k == Kind::Start && asks_power() {
+                CONFIRM.set(-1); // ...then cancels the power question
+                OVER.set(None);
             } else if CTX.with_borrow(|c| c.is_some()) {
                 CTX.set(None);
             } else if PASS.with_borrow(|p| p.is_some()) {
@@ -2169,7 +2333,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             InvalidateRect(hw, null(), 0);
         }
-        WM_KEYDOWN if k == Kind::Start && !crate::mac() && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
+        WM_KEYDOWN if k == Kind::Start && !crate::mac() && !(style() == i18n::style::Style::Win7 && POWER_MENU.get())
+            && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
             if move_start_sel(size(Kind::Start).0, wp) {
                 InvalidateRect(hw, null(), 0);
             }
@@ -2236,7 +2401,9 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
             } else if k == Kind::Start {
                 if c == 13 {
-                    if !crate::mac() && OPEN_PIN_GROUP.get().is_some() {
+                    if style() == i18n::style::Style::Win7 && POWER_MENU.get() {
+                        POWER_MENU.set(false); // Enter closes the power menu, it does not launch a row behind it
+                    } else if !crate::mac() && OPEN_PIN_GROUP.get().is_some() {
                         if activate_pin_group_sel() {
                             close();
                             return 0;
@@ -2249,6 +2416,20 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     } else {
                         run_act(enter_target(hw), zeroed(), 0);
                         return 0;
+                    }
+                } else if c == 22 {
+                    // Ctrl+V: the search field is owner-drawn, so no EDIT control ever receives WM_PASTE
+                    let mut clip = None;
+                    for _ in 0..3 {
+                        clip = unsafe { crate::hist::get_text_capped(hw, 256) };
+                        if clip.is_some() { break }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    if let Some(clip) = clip {
+                        if ime::query_paste(&clip) {
+                            CHOSEN.set(false);
+                            query_changed(hw);
+                        }
                     }
                 } else {
                     if ime::query_char(c) {
@@ -2535,11 +2716,11 @@ mod tests {
 /// A row of the night light tile's menu, named as on WinRust Settings' Display page.
 fn night_step_label(k: u32) -> String {
     match k {
-        5500 => tf!("Слабый · {} K", "Low · {} K", ja: "弱 · {} K", pt: "Fraco · {} K", zh: "弱 · {} K", es: "Baja · {} K", de: "Schwach · {} K", fr: "Faible · {} K", tr: "Düşük · {} K", tw: "低 · {} K", k),
-        4800 => tf!("Средний · {} K", "Medium · {} K", ja: "中 · {} K", pt: "Médio · {} K", zh: "中 · {} K", es: "Media · {} K", de: "Mittel · {} K", fr: "Moyen · {} K", tr: "Orta · {} K", tw: "中 · {} K", k),
-        4200 => tf!("Сильный · {} K", "Strong · {} K", ja: "強 · {} K", pt: "Forte · {} K", zh: "强 · {} K", es: "Fuerte · {} K", de: "Stark · {} K", fr: "Fort · {} K", tr: "Güçlü · {} K", tw: "強 · {} K", k),
-        3600 => tf!("Очень сильный · {} K", "Very strong · {} K", ja: "とても強 · {} K", pt: "Muito forte · {} K", zh: "很强 · {} K", es: "Muy fuerte · {} K", de: "Sehr stark · {} K", fr: "Très fort · {} K", tr: "Çok güçlü · {} K", tw: "很強 · {} K", k),
-        _ => tf!("Максимальный · {} K", "Maximum · {} K", ja: "最大 · {} K", pt: "Máximo · {} K", zh: "最高 · {} K", es: "Máxima · {} K", de: "Maximal · {} K", fr: "Maximal · {} K", tr: "En yüksek · {} K", tw: "最高 · {} K", k),
+        5500 => tf!("Слабый · {} K", "Low · {} K", ja: "弱 · {} K", pt: "Fraco · {} K", zh: "弱 · {} K", es: "Baja · {} K", de: "Schwach · {} K", fr: "Faible · {} K", tr: "Düşük · {} K", tw: "低 · {} K", uk: "Слабкий · {} K", k),
+        4800 => tf!("Средний · {} K", "Medium · {} K", ja: "中 · {} K", pt: "Médio · {} K", zh: "中 · {} K", es: "Media · {} K", de: "Mittel · {} K", fr: "Moyen · {} K", tr: "Orta · {} K", tw: "中 · {} K", uk: "Середній · {} K", k),
+        4200 => tf!("Сильный · {} K", "Strong · {} K", ja: "強 · {} K", pt: "Forte · {} K", zh: "强 · {} K", es: "Fuerte · {} K", de: "Stark · {} K", fr: "Fort · {} K", tr: "Güçlü · {} K", tw: "強 · {} K", uk: "Сильний · {} K", k),
+        3600 => tf!("Очень сильный · {} K", "Very strong · {} K", ja: "とても強 · {} K", pt: "Muito forte · {} K", zh: "很强 · {} K", es: "Muy fuerte · {} K", de: "Sehr stark · {} K", fr: "Très fort · {} K", tr: "Çok güçlü · {} K", tw: "很強 · {} K", uk: "Дуже сильний · {} K", k),
+        _ => tf!("Максимальный · {} K", "Maximum · {} K", ja: "最大 · {} K", pt: "Máximo · {} K", zh: "最高 · {} K", es: "Máxima · {} K", de: "Maximal · {} K", fr: "Maximal · {} K", tr: "En yüksek · {} K", tw: "最高 · {} K", uk: "Максимальний · {} K", k),
     }
 }
 
@@ -2590,6 +2771,9 @@ mod tile_tests {
         if crate::mac() {
             return; // that style arms the button instead of asking
         }
+        if crate::win7() {
+            return; // the Win7 style keeps power actions behind its power menu
+        }
         CONFIRM.set(-1);
         for &p in power_order() {
             let at = |a| rects(Kind::Start).into_iter().find(|&(_, v)| v == a).unwrap().0;
@@ -2636,6 +2820,7 @@ mod flyout_pos_tests {
         assert_eq!(flyout_x(Kind::Cal, 360, 1920, 0, 1920, false, 0, 8), 1552);
         assert_eq!(flyout_x(Kind::Start, 520, 1920, 0, 1920, true, 0, 8), 8);
         assert_eq!(flyout_x(Kind::Start, 520, 1920, 0, 1920, false, 0, 8), 700);
+        assert_eq!(flyout_x(Kind::Tools, 228, 1920, 0, 1920, true, 0, 8), 8);
         assert_eq!(flyout_x(Kind::Menu, 240, 1920, 0, 1920, false, 400, 8), 400);
 
         // Floating Dock (60% width: [384, 1536))

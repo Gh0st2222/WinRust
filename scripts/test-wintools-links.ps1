@@ -7,7 +7,7 @@ $exe = Join-Path $dir 'wintools.exe'
 $names = @(
     'WinRust Notepad', 'WinRust 記事本', 'Блокнот WinRust', 'WinRust メモ帳',
     'WinRust Bloco de Notas', 'WinRust 记事本', 'WinRust Poznámkový blok', 'WinRust Bloc de notas',
-    'WinRust Editor', 'WinRust Bloc-notes', 'WinRust Not Defteri', 'WinRust 메모장'
+    'WinRust Editor', 'WinRust Bloc-notes', 'WinRust Not Defteri', 'WinRust 메모장', 'WinRust Блокнот'
 ) | ForEach-Object { Join-Path $dir "$_.lnk" }
 $stage = Join-Path $dir 'fixture.lnk'
 $sh = New-Object -ComObject WScript.Shell

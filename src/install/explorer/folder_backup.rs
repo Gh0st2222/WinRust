@@ -2,10 +2,10 @@
 const HEADER: &str = "Windows Registry Editor Version 5.00";
 
 pub(crate) fn retarget(data: &[u8], user: &str, verb: &str) -> Result<Vec<u8>, String> {
-    let bytes = data.strip_prefix(&[0xff, 0xfe]).ok_or(winrust_common::t!("expected a UTF-16 registry export", "expected a UTF-16 registry export", tw: "登錄匯出檔必須使用 UTF-16 編碼"))?;
+    let bytes = data.strip_prefix(&[0xff, 0xfe]).ok_or(winrust_common::t!("expected a UTF-16 registry export", "expected a UTF-16 registry export", tw: "登錄匯出檔必須使用 UTF-16 編碼", uk: "очікувався експорт реєстру у форматі UTF-16"))?;
     let (pairs, extra) = bytes.as_chunks::<2>();
     if !extra.is_empty() {
-        return Err(winrust_common::t!("truncated registry export", "truncated registry export", tw: "登錄匯出檔不完整").into());
+        return Err(winrust_common::t!("truncated registry export", "truncated registry export", tw: "登錄匯出檔不完整", uk: "обрізаний експорт реєстру").into());
     }
     let words: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     let text = String::from_utf16(&words).map_err(|e| e.to_string())?;
@@ -14,18 +14,18 @@ pub(crate) fn retarget(data: &[u8], user: &str, verb: &str) -> Result<Vec<u8>, S
     let root = format!(r"HKEY_USERS\{user}\{verb}");
     let mut lines = text.lines();
     if lines.next() != Some(HEADER) {
-        return Err(winrust_common::t!("invalid registry export header", "invalid registry export header", tw: "登錄匯出檔的標頭無效").into());
+        return Err(winrust_common::t!("invalid registry export header", "invalid registry export header", tw: "登錄匯出檔的標頭無效", uk: "неприпустимий заголовок експорту реєстру").into());
     }
     let mut output = format!("{HEADER}\r\n");
     let mut found_root = false;
     for line in lines {
         if let Some(section) = line.trim_start().strip_prefix('[') {
-            let section = section.trim_end().strip_suffix(']').ok_or(winrust_common::t!("invalid registry key section", "invalid registry key section", tw: "登錄機碼區段無效"))?;
+            let section = section.trim_end().strip_suffix(']').ok_or(winrust_common::t!("invalid registry key section", "invalid registry key section", tw: "登錄機碼區段無效", uk: "неприпустимий розділ ключа реєстру"))?;
             let suffix = [&root, &old_root].iter().find_map(|prefix| {
                 let head = section.get(..prefix.len())?;
                 let tail = &section[prefix.len()..];
                 (head.eq_ignore_ascii_case(prefix) && (tail.is_empty() || tail.starts_with('\\'))).then_some(tail)
-            }).ok_or(winrust_common::t!("registry export targets a different account or folder verb", "registry export targets a different account or folder verb", tw: "登錄匯出檔指定了不同的帳戶或資料夾操作"))?;
+            }).ok_or(winrust_common::t!("registry export targets a different account or folder verb", "registry export targets a different account or folder verb", tw: "登錄匯出檔指定了不同的帳戶或資料夾操作", uk: "експорт реєстру призначений для іншого облікового запису або дії теки"))?;
             found_root |= suffix.is_empty();
             output.push_str(&format!("[{root}{suffix}]"));
         } else {
@@ -34,7 +34,7 @@ pub(crate) fn retarget(data: &[u8], user: &str, verb: &str) -> Result<Vec<u8>, S
         output.push_str("\r\n");
     }
     if !found_root {
-        return Err(winrust_common::t!("registry export is missing its root key", "registry export is missing its root key", tw: "登錄匯出檔缺少根機碼").into());
+        return Err(winrust_common::t!("registry export is missing its root key", "registry export is missing its root key", tw: "登錄匯出檔缺少根機碼", uk: "в експорті реєстру відсутній кореневий ключ").into());
     }
     Ok([0xff, 0xfe].into_iter().chain(output.encode_utf16().flat_map(u16::to_le_bytes)).collect())
 }

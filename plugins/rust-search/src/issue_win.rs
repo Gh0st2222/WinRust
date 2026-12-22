@@ -51,7 +51,7 @@ pub unsafe fn open(main: HWND) {
         (dpi as f32 / 96.0).max(0.5)
     } else { sc };
     let (w, h) = (((IW as f32 * sc) as i32).min(wa.right - wa.left), ((IH as f32 * sc) as i32).min(wa.bottom - wa.top));
-    let title = wide(t!("Сообщить о проблеме", "Report an issue", ja: "問題を報告", pt: "Reportar problema", zh: "报告问题", cs: "Nahlásit problém", es: "Informar de un problema", de: "Problem melden", fr: "Signaler un problème", tr: "Sorun bildir", tw: "回報問題", ko: "문제 신고"));
+    let title = wide(t!("Сообщить о проблеме", "Report an issue", ja: "問題を報告", pt: "Reportar problema", zh: "报告问题", cs: "Nahlásit problém", es: "Informar de un problema", de: "Problem melden", fr: "Signaler un problème", tr: "Sorun bildir", tw: "回報問題", ko: "문제 신고", uk: "Повідомити про проблему"));
     let hw = CreateWindowExW(WS_EX_APPWINDOW, cls.as_ptr(), title.as_ptr(), WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
         wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2, w, h,
         null_mut(), null_mut(), GetModuleHandleW(null()), null());
@@ -125,7 +125,7 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
             }
             let version = winrust_common::install::installed_version().unwrap_or_else(|| "unknown".to_string());
             let body = winrust_common::store::issue_tool_body(kind, &desc, &version, winrust_common::windows_build(), None);
-            let t = if title.is_empty() { tf!("{kind}: сообщение из WinRust", "{kind} from WinRust", ja: "WinRust からの {kind}", pt: "{kind} da WinRust", zh: "来自 WinRust 的{kind}", cs: "{kind} z WinRust", es: "{kind} de WinRust", de: "{kind} aus WinRust", fr: "{kind} depuis WinRust", tr: "WinRust’tan {kind}", tw: "來自 WinRust 的{kind}", ko: "WinRust에서 보낸 {kind}") } else { title };
+            let t = if title.is_empty() { tf!("{kind}: сообщение из WinRust", "{kind} from WinRust", ja: "WinRust からの {kind}", pt: "{kind} da WinRust", zh: "来自 WinRust 的{kind}", cs: "{kind} z WinRust", es: "{kind} de WinRust", de: "{kind} aus WinRust", fr: "{kind} depuis WinRust", tr: "WinRust’tan {kind}", tw: "來自 WinRust 的{kind}", ko: "WinRust에서 보낸 {kind}", uk: "{kind} з WinRust") } else { title };
             let url = winrust_common::store::issue_url("HuhDept/WinRust", &t, &body);
             let _ = winrust_common::store::open_in_browser(&url);
             let _ = DestroyWindow(h);
@@ -157,12 +157,12 @@ unsafe fn paint(h: HWND) {
     let (bg, txt, dim, acc) = (c_bg(), c_text(), c_dim(), c_accent());
     fill(dc, 0, 0, rc.right, rc.bottom, bg);
     fill(dc, 0, 0, rc.right, p(TITLE_H), HEAD);
-    draw_text(dc, t!("Сообщить о проблеме", "Report an issue", ja: "問題を報告", pt: "Reportar problema", zh: "报告问题", cs: "Nahlásit problém", es: "Informar de un problema", de: "Problem melden", fr: "Signaler un problème", tr: "Sorun bildir", tw: "回報問題", ko: "문제 신고"), p(24), p(12), txt, 14, 700, sc);
+    draw_text(dc, t!("Сообщить о проблеме", "Report an issue", ja: "問題を報告", pt: "Reportar problema", zh: "报告问题", cs: "Nahlásit problém", es: "Informar de un problema", de: "Problem melden", fr: "Signaler un problème", tr: "Sorun bildir", tw: "回報問題", ko: "문제 신고", uk: "Повідомити про проблему"), p(24), p(12), txt, 14, 700, sc);
     let types = [
-        t!("Ошибка", "Bug", ja: "バグ", pt: "Erro", zh: "错误", cs: "Chyba", es: "Error", de: "Fehler", fr: "Bogue", tr: "Hata", tw: "錯誤", ko: "버그"),
-        t!("Идея", "Idea", ja: "アイデア", pt: "Ideia", zh: "想法", cs: "Nápad", es: "Idea", de: "Idee", fr: "Idée", tr: "Fikir", tw: "想法", ko: "아이디어"),
-        t!("Вопрос", "Question", ja: "質問", pt: "Pergunta", zh: "问题", cs: "Otázka", es: "Pregunta", de: "Frage", fr: "Question", tr: "Soru", tw: "問題", ko: "질문"),
-        t!("Безопасность", "Security", ja: "セキュリティ", pt: "Segurança", zh: "安全", cs: "Zabezpečení", es: "Seguridad", de: "Sicherheit", fr: "Sécurité", tr: "Güvenlik", tw: "安全性", ko: "보안"),
+        t!("Ошибка", "Bug", ja: "バグ", pt: "Erro", zh: "错误", cs: "Chyba", es: "Error", de: "Fehler", fr: "Bogue", tr: "Hata", tw: "錯誤", ko: "버그", uk: "Помилка"),
+        t!("Идея", "Idea", ja: "アイデア", pt: "Ideia", zh: "想法", cs: "Nápad", es: "Idea", de: "Idee", fr: "Idée", tr: "Fikir", tw: "想法", ko: "아이디어", uk: "Ідея"),
+        t!("Вопрос", "Question", ja: "質問", pt: "Pergunta", zh: "问题", cs: "Otázka", es: "Pregunta", de: "Frage", fr: "Question", tr: "Soru", tw: "問題", ko: "질문", uk: "Питання"),
+        t!("Безопасность", "Security", ja: "セキュリティ", pt: "Segurança", zh: "安全", cs: "Zabezpečení", es: "Seguridad", de: "Sicherheit", fr: "Sécurité", tr: "Güvenlik", tw: "安全性", ko: "보안", uk: "Безпека"),
     ];
     let typ = ss(|s| s.typ);
     for i in 0..4u8 {
@@ -172,12 +172,12 @@ unsafe fn paint(h: HWND) {
         let fg = if typ == i { bg } else { txt };
         draw_text(dc, types[i as usize], l + p(8), t_ + p(6), fg, 12, 600, sc);
     }
-    draw_text(dc, t!("Название", "Title", ja: "タイトル", pt: "Título", zh: "标题", cs: "Název", es: "Título", de: "Titel", fr: "Titre", tr: "Başlık", tw: "標題", ko: "제목"), p(24), p(132), dim, 11, 400, sc);
-    draw_text(dc, t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述", cs: "Popis", es: "Descripción", de: "Beschreibung", fr: "Description", tr: "Açıklama", tw: "描述", ko: "설명"), p(24), p(172), dim, 11, 400, sc);
+    draw_text(dc, t!("Название", "Title", ja: "タイトル", pt: "Título", zh: "标题", cs: "Název", es: "Título", de: "Titel", fr: "Titre", tr: "Başlık", tw: "標題", ko: "제목", uk: "Назва"), p(24), p(132), dim, 11, 400, sc);
+    draw_text(dc, t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述", cs: "Popis", es: "Descripción", de: "Beschreibung", fr: "Description", tr: "Açıklama", tw: "描述", ko: "설명", uk: "Опис"), p(24), p(172), dim, 11, 400, sc);
     let sb = (p(24), p(370), p(160), p(402));
     let br = CreateSolidBrush(rgb(acc)); let rr = RECT { left: sb.0, top: sb.1, right: sb.2, bottom: sb.3 }; FillRect(dc, &rr, br); DeleteObject(br);
-    draw_text(dc, t!("Отправить", "Submit", ja: "送信", pt: "Enviar", zh: "提交", cs: "Odeslat", es: "Enviar", de: "Absenden", fr: "Envoyer", tr: "Gönder", tw: "送出", ko: "제출"), sb.0 + p(8), sb.1 + p(6), bg, 12, 700, sc);
-    draw_text(dc, t!("Откроет GitHub в браузере. WinRust ничего не публикует за вас.", "Opens GitHub in your browser. WinRust never posts for you.", ja: "ブラウザーで GitHub を開きます。WinRust が代わりに投稿することはありません。", pt: "Abre o GitHub no navegador. A WinRust nunca publica por você.", zh: "在浏览器中打开 GitHub。WinRust 不会代你发布。", cs: "Otevře GitHub v prohlížeči. WinRust za vás nic nezveřejňuje.", es: "Abre GitHub en tu navegador. WinRust nunca publica por ti.", de: "Öffnet GitHub im Browser. WinRust veröffentlicht nie für dich.", fr: "Ouvre GitHub dans votre navigateur. WinRust ne publie jamais à votre place.", tr: "GitHub’ı tarayıcınızda açar. WinRust sizin adınıza hiçbir şey yayınlamaz.", tw: "在瀏覽器中開啟 GitHub。WinRust 不會代你發布。", ko: "브라우저에서 GitHub를 엽니다. WinRust는 대신 게시하지 않습니다."), p(24), p(410), dim, 10, 400, sc);
+    draw_text(dc, t!("Отправить", "Submit", ja: "送信", pt: "Enviar", zh: "提交", cs: "Odeslat", es: "Enviar", de: "Absenden", fr: "Envoyer", tr: "Gönder", tw: "送出", ko: "제출", uk: "Надіслати"), sb.0 + p(8), sb.1 + p(6), bg, 12, 700, sc);
+    draw_text(dc, t!("Откроет GitHub в браузере. WinRust ничего не публикует за вас.", "Opens GitHub in your browser. WinRust never posts for you.", ja: "ブラウザーで GitHub を開きます。WinRust が代わりに投稿することはありません。", pt: "Abre o GitHub no navegador. A WinRust nunca publica por você.", zh: "在浏览器中打开 GitHub。WinRust 不会代你发布。", cs: "Otevře GitHub v prohlížeči. WinRust za vás nic nezveřejňuje.", es: "Abre GitHub en tu navegador. WinRust nunca publica por ti.", de: "Öffnet GitHub im Browser. WinRust veröffentlicht nie für dich.", fr: "Ouvre GitHub dans votre navigateur. WinRust ne publie jamais à votre place.", tr: "GitHub’ı tarayıcınızda açar. WinRust sizin adınıza hiçbir şey yayınlamaz.", tw: "在瀏覽器中開啟 GitHub。WinRust 不會代你發布。", ko: "브라우저에서 GitHub를 엽니다. WinRust는 대신 게시하지 않습니다.", uk: "Відкриє GitHub у браузері. WinRust ніколи не публікує за вас."), p(24), p(410), dim, 10, 400, sc);
     BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(bmp);

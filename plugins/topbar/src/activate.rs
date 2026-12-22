@@ -77,6 +77,17 @@ unsafe fn switch_to(w: HWND, fast: bool) {
     }
 }
 
+fn take_maximized(w: HWND) -> bool {
+    let mut v = WAS_MAX.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(i) = v.iter().position(|&x| x == w as usize) else { return false };
+    v.swap_remove(i);
+    true
+}
+
+pub(super) unsafe fn restore_card(w: HWND) {
+    ShowWindowAsync(w, if take_maximized(w) { SW_SHOWMAXIMIZED } else { SW_RESTORE });
+}
+
 unsafe fn bring_ex(w: HWND, fast: bool) {
     // the calls below wait for the window's thread: a hung one would freeze the bar, so only ask and move on
     if IsHungAppWindow(w) != 0 {
@@ -92,11 +103,8 @@ unsafe fn bring_ex(w: HWND, fast: bool) {
     wp.length = size_of::<WINDOWPLACEMENT>() as u32;
     let placed = GetWindowPlacement(w, &mut wp) != 0;
     let was_iconic = IsIconic(w) != 0;
-    let remembered = {
-        let mut v = WAS_MAX.lock().unwrap_or_else(|e| e.into_inner());
-        v.iter().position(|&x| x == w as usize).map(|i| { v.swap_remove(i); })
-    };
-    let was_max = was_iconic && (remembered.is_some() || (placed && wp.flags & RESTORE_TO_MAX != 0));
+    let remembered = take_maximized(w);
+    let was_max = was_iconic && (remembered || (placed && wp.flags & RESTORE_TO_MAX != 0));
     if was_max && placed {
         // show it maximized straight away: SwitchToThisWindow first restores it, and maximizing after visibly flickers
         let mut mi: MONITORINFO = zeroed();

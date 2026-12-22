@@ -6,6 +6,7 @@ use super::*;
 thread_local! {
     pub(super) static SWWND: Cell<HWND> = const { Cell::new(null_mut()) }; // the Alt+Tab switcher
     pub(super) static SW: RefCell<(Vec<HWND>, usize)> = const { RefCell::new((Vec::new(), 0)) }; // its windows (z-order) and selection
+    static ORIGIN: Cell<HWND> = const { Cell::new(null_mut()) };
     pub(super) static SW_MON: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) }; // the monitor it is shown on
     pub(super) static SW_CARDS: RefCell<(Vec<RECT>, Vec<Option<thumbs::Thumbnail>>)> = const { RefCell::new((Vec::new(), Vec::new())) }; // card rects, DWM previews
     pub(super) static SW_HOVER: Cell<Option<usize>> = const { Cell::new(None) };
@@ -81,6 +82,7 @@ pub(super) unsafe fn alt_tab(back: bool) {
         // the pointer go anywhere, and release the clip too in case it keeps it without the focus.
         let mut c: RECT = zeroed();
         let fg = GetForegroundWindow();
+        ORIGIN.set(fg);
         SW_CLIP.set(None);
         if GetClipCursor(&mut c) != 0 && clipped(&c) {
             SW_CLIP.set(Some((c, fg)));
@@ -88,11 +90,8 @@ pub(super) unsafe fn alt_tab(back: bool) {
             SetTimer(sw, SW_CLIP_TIMER, 10, None);
         }
         sw_layout(sw);
-        if SW_CLIP.get().is_some() {
-            let ex = GetWindowLongW(sw, GWL_EXSTYLE) as u32;
-            SetWindowLongW(sw, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE) as i32);
-            force_fg(sw);
-        }
+        // Own the foreground until the handoff, even when the cursor was not clipped.
+        force_fg(sw);
     } else {
         SW.with_borrow_mut(|(v, i)| *i = if back { (*i + v.len() - 1) % v.len() } else { (*i + 1) % v.len() });
     }
@@ -142,39 +141,72 @@ pub(super) unsafe fn sw_remove_window(w: HWND) {
     }
 }
 
-/// Alt released: switch to the selected window (restored if minimized). Esc: just close.
+/// Ignore hidden helper windows (common with Qt / Chromium) but respect modal dialogs.
+unsafe fn active_popup(w: HWND) -> HWND {
+    let owner = GetAncestor(w, GA_ROOTOWNER);
+    let popup = GetLastActivePopup(if IsWindowEnabled(w) == 0 { owner } else { w });
+    if popup != w && !popup.is_null() && IsWindowVisible(popup) != 0
+        && IsWindowEnabled(popup) != 0
+        && GetWindowLongW(popup, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
+        && GetAncestor(popup, GA_ROOTOWNER) == owner
+    { popup } else { w }
+}
+
+/// Submit the foreground change here. Queuing it behind a busy app on the switch
+/// worker would let the next Alt+Tab run against the previous foreground again.
+unsafe fn switch_to_card(w: HWND) {
+    let target = active_popup(w);
+    if GetForegroundWindow() == target && IsIconic(target) == 0 { return; }
+    let mut pid = 0;
+    GetWindowThreadProcessId(target, &mut pid);
+    if pid != 0 { AllowSetForegroundWindow(pid); }
+    // Keep slow cross-thread restores off the bar thread. Windows preserves
+    // WPF_RESTORETOMAXIMIZED, and the bar remembers windows it minimized itself.
+    if IsIconic(w) != 0 { restore_card(w); }
+    if target != w && IsIconic(target) != 0 { restore_card(target); }
+    if SetForegroundWindow(target) == 0 {
+        bring(target); // keep the existing worker fallback for a refused activation
+    }
+}
+
+fn handoff<T>(target: Option<T>, activate: impl FnOnce(T), hide: impl FnOnce()) {
+    if let Some(w) = target { activate(w); }
+    hide();
+}
+
 pub(super) unsafe fn alt_done(cancel: bool) {
-    ShowWindow(SWWND.get(), SW_HIDE);
-    KillTimer(SWWND.get(), SW_CLIP_TIMER);
-    KillTimer(SWWND.get(), SW_OUTSIDE_TIMER);
+    let sw = SWWND.get();
+    KillTimer(sw, SW_CLIP_TIMER);
+    KillTimer(sw, SW_OUTSIDE_TIMER);
+    let previous = ORIGIN.take();
+    let selected = SW.with_borrow(|(v, i)| v.get(*i).copied()).filter(|&w| IsWindowVisible(w) != 0);
+    let target = if cancel || selected.is_none() {
+        (GetForegroundWindow() == sw && IsWindowVisible(previous) != 0).then_some(previous)
+    } else { selected };
+    // Hiding the active popup first gives Windows a chance to reactivate the old app.
+    handoff(target, |w| {
+        if !cancel && w as isize != FS_WND.get() { FS_LEFT.set(now_ms()); }
+        switch_to_card(w);
+    }, || { ShowWindow(sw, SW_HIDE); });
     SW_HOVER.set(None);
     SW_CLOSE_PRESS.set(None);
     SW_CARDS.with_borrow_mut(|(r, ids)| {
-        thumbs::unregister(SWWND.get(), ids);
+        thumbs::unregister(sw, ids);
         r.clear();
     });
-    let (v, i) = SW.take();
-    let target = v.get(i).copied().filter(|&w| !cancel && IsWindowVisible(w) != 0);
-    if let Some(w) = target {
-        if w as isize != FS_WND.get() {
-            FS_LEFT.set(now_ms()); // the user left the fullscreen window: no settling wait (#269)
-        }
-        bring(w);
-    }
-    // we took the focus and made the switcher activatable because a game was clipping the pointer: put the style back,
-    // return the focus to that game on Esc, and give it its mouse-look clip back when we stay on / return to it
+    SW.take();
     if let Some((c, fg)) = SW_CLIP.take() {
-        let sw = SWWND.get();
-        let ex = GetWindowLongW(sw, GWL_EXSTYLE) as u32;
-        SetWindowLongW(sw, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE) as i32);
-        let return_to_game = cancel && IsWindowVisible(fg) != 0;
-        if return_to_game {
-            force_fg(fg);
-        }
-        if return_to_game || target == Some(fg) {
-            ClipCursor(&c);
-        }
+        if GetForegroundWindow() == fg { ClipCursor(&c); }
     }
+}
+
+#[test]
+fn switcher_hands_off_before_hiding() {
+    let order = RefCell::new(Vec::new());
+    handoff(Some(42), |w| order.borrow_mut().push(w), || order.borrow_mut().push(0));
+    assert_eq!(order.take(), [42, 0]);
+    handoff(None::<i32>, |_| unreachable!(), || order.borrow_mut().push(0));
+    assert_eq!(order.take(), [0]);
 }
 
 pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

@@ -10,9 +10,8 @@
 //! under the taskbar it came from. Argus keeps full control of its strip: it measures, lays out, draws and
 //! re-places it itself every half second; the bar only clears the room for it.
 //!
-//! Argus reads the stand-in's rectangle only. The class name is process-local (RegisterClassW), and the stub is
-//! never visible, so nothing that looks for Explorer's own tray can see it; Argus finds it only through its
-//! parent — the bar.
+//! Some versions keep measuring the original Shell_TrayWnd after SetParent. When it is our hidden host,
+//! align its TrayNotifyWnd with the stand-in on the visible bar.
 
 use super::*;
 
@@ -34,11 +33,34 @@ unsafe fn class_of(w: HWND) -> String {
     String::from_utf16_lossy(&cls[..n])
 }
 
+// FindWindowW only searches top-level windows. Argus creates a direct child of a taskbar.
+unsafe fn strip_under(home: HWND) -> Option<(HWND, HWND)> {
+    if home.is_null() || IsWindowVisible(home) != 0 { return None; }
+    let child = FindWindowExW(home, null_mut(), wide(MONITOR_CLASS).as_ptr(), null());
+    (!child.is_null()).then_some((child, home))
+}
+
+/// The apps edge moves when the strip reserves space. Measuring from it would feed that
+/// movement back into Argus on each refresh. Only adjust the host Argus came from.
+pub(super) fn tray_start(apps: i32, sys: i32) -> i32 {
+    if ARGUS.get() != 0 && HOME.get() == HOST.get() as isize { sys } else { apps }
+}
+
+// An icon retry would make the strip's control window tear down a working monitor.
+// Keep asking the same process's other windows for their missing icons.
+pub(super) unsafe fn keep_control(recipient: HWND) -> bool {
+    let m = ARGUS.get() as HWND;
+    if m.is_null() { return false; }
+    let pid = tray::window_pid(m);
+    pid != 0 && pid == tray::window_pid(recipient) && class_of(recipient) == "ArgusTaskbarMonitorControl"
+        && GetParent(m) == BAR.load(Relaxed) as HWND
+}
+
 /// Once a second (the status tick): take an Argus monitor that is invisible because its taskbar is, follow its
 /// width, and let the stand-in track the layout. Everything is cheap window queries; Argus does the rest.
 pub(crate) unsafe fn poll(hwnd: HWND) {
     // a side bar takes no strip (like the widgets): give one back if the bar was horizontal before
-    if vert() {
+    if vert() || HOST.get().is_null() || CLOSING.load(Relaxed) {
         if ARGUS.get() != 0 {
             release(hwnd);
         }
@@ -46,31 +68,23 @@ pub(crate) unsafe fn poll(hwnd: HWND) {
     }
     let m = ARGUS.get() as HWND;
     if !m.is_null() {
-        if IsWindow(m) == 0 || GetParent(m) != hwnd {
+        if GetParent(m) != hwnd || class_of(m) != MONITOR_CLASS {
             release(hwnd); // Argus closed its monitor, took it back, or moved it: the room goes free
         } else {
-            follow(m);
+            follow(hwnd, m);
         }
         return;
     }
-    let m = FindWindowW(wide(MONITOR_CLASS).as_ptr(), null());
-    if m.is_null() {
-        return;
-    }
-    let home = GetAncestor(m, GA_PARENT);
-    // only a monitor that is invisible because its taskbar is: a visible one stays where Argus put it, and a
-    // stand-in (Argus's own test taskbar) is none of ours to take
-    if home.is_null() || IsWindowVisible(home) != 0 || class_of(home) != "Shell_TrayWnd" {
-        return;
-    }
+    let Some((m, home)) = strip_under(HOST.get()).or_else(|| strip_under(find_other("Shell_TrayWnd"))) else { return };
+    if GetParent(m) != home { return; }
     if SetParent(m, hwnd).is_null() {
         return; // elevation or a lost race: leave it alone, the next tick looks again
     }
     HOME.set(home as isize);
     ARGUS.set(m as isize);
     make_tray(hwnd);
-    follow(m);
-    InvalidateRect(hwnd, null(), 0);
+    sync_host();
+    follow(hwnd, m);
 }
 
 /// The invisible tray stand-in over the bar's system group: the rect Argus reads the notification area from.
@@ -111,32 +125,68 @@ pub(crate) fn width() -> i32 {
 }
 
 /// The strip's width, as it is now (never smaller than what it has already taken this run).
-unsafe fn follow(m: HWND) {
+unsafe fn follow(hwnd: HWND, m: HWND) {
     let mut r: RECT = zeroed();
     if GetWindowRect(m, &mut r) != 0 && r.right > r.left && r.right - r.left > SLOT_W.get() {
         SLOT_W.set(r.right - r.left);
+        InvalidateRect(hwnd, null(), 0);
     }
 }
 
-/// Gives the monitor back to the taskbar it came from and takes the stand-in and the room away. Argus lays its
-/// strip out there again on its own (the taskbar it came from is visible again by then).
+/// Give the monitor back before removing either the tray stand-in or its original host.
 pub(crate) unsafe fn release(hwnd: HWND) {
     let m = ARGUS.replace(0) as HWND;
+    if m.is_null() { return; }
     let home = HOME.replace(0) as HWND;
     SLOT_W.set(0);
+    // Argus may already have reattached to a new taskbar. Leave its new parent alone.
+    if GetParent(m) == hwnd && class_of(m) == MONITOR_CLASS && class_of(home) == "Shell_TrayWnd" {
+        SetParent(m, home);
+    }
     let t = TRAY.get();
     if !t.is_null() {
         DestroyWindow(t);
         TRAY.set(null_mut());
         TRAY_KEY.set((0, 0, 0, 0));
     }
-    if !m.is_null() && IsWindow(m) != 0 {
-        // the monitor is a child of the bar now: back under the taskbar it came from (or, if that is gone,
-        // wherever its parent is — Argus re-attaches it itself)
-        let from = if !home.is_null() && IsWindow(home) != 0 { home } else { GetParent(m) };
-        SetParent(m, from);
-    }
     if !hwnd.is_null() {
         InvalidateRect(hwnd, null(), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_child_strip_and_keeps_the_tray_anchor_stable_as_it_grows() {
+        unsafe {
+            // A private message-only window and its child. No real taskbar is involved.
+            let hi = GetModuleHandleW(null());
+            let class = wide(MONITOR_CLASS);
+            let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: hi, lpszClassName: class.as_ptr(), ..zeroed() };
+            assert_ne!(RegisterClassW(&wc), 0);
+            let home = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), hi, null());
+            assert!(!home.is_null());
+            assert_eq!(strip_under(home), None);
+            let m = CreateWindowExW(0, class.as_ptr(), null(), WS_CHILD, 0, 0, 100, 20, home, null_mut(), hi, null());
+            assert!(!m.is_null());
+            assert_eq!(strip_under(home), Some((m, home)));
+            HOST.set(home);
+            HOME.set(home as isize);
+            ARGUS.set(m as isize);
+            for (size, reserved) in [(100, 100), (130, 130), (90, 130)] {
+                SetWindowPos(m, null_mut(), 0, 0, size, 20, SWP_NOZORDER | SWP_NOACTIVATE);
+                follow(home, m);
+                assert_eq!(SLOT_W.get(), reserved);
+                assert_eq!(tray_start(500 - reserved, 600), 600);
+            }
+            release(home);
+            assert_eq!(SLOT_W.get(), 0);
+            assert_eq!(tray_start(500, 600), 500);
+            HOST.set(null_mut());
+            DestroyWindow(home);
+            UnregisterClassW(class.as_ptr(), hi);
+        }
     }
 }

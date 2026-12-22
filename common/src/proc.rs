@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     },
 };
 
-const _: () = assert!(size_of::<usize>() == 8, "the PEB offsets below are x64"); // shortcut: x64 only, add the x86 offsets if a 32-bit build appears
+const _: () = assert!(size_of::<usize>() == 8, "the PEB offsets below are 64-bit"); // shortcut: x64 and ARM64 (same layout), add the x86 offsets if a 32-bit build appears
 
 #[link(name = "ntdll")]
 unsafe extern "system" {

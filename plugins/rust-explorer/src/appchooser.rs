@@ -16,8 +16,7 @@ use windows::{
 };
 use windows_sys::Win32::{Graphics::Gdi::*, UI::Input::KeyboardAndMouse::{EnableWindow, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP}};
 
-const WM_APPS: u32 = WM_APP + 31; // worker -> window: the full list is waiting in the inbox
-const WM_KEYSTEP: u32 = WM_APP + 32; // search field -> window: wp = the key (Up, Down, Enter…)
+use crate::wm::{WM_APPS, WM_KEYSTEP};
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 const EN_CHANGE: usize = 0x0300;
 const HOT_LINK: i32 = -2; // the pointer is over "Browse…"
@@ -162,7 +161,7 @@ unsafe fn blit(dc: HDC, bmp: HBITMAP, slot: RECT) {
     DeleteDC(src);
 }
 
-fn browse_label() -> &'static str { t!("Найти приложение на этом компьютере…", "Browse for an app on this PC…", ja: "この PC でアプリを探す…", pt: "Procurar um aplicativo neste PC…", zh: "在这台电脑上查找应用…", es: "Buscar una aplicación en este equipo…", de: "Auf diesem PC nach einer App suchen …", fr: "Rechercher une application sur ce PC…", tr: "Bu bilgisayarda uygulama ara…", tw: "在此電腦上尋找應用程式…") }
+fn browse_label() -> &'static str { t!("Найти приложение на этом компьютере…", "Browse for an app on this PC…", ja: "この PC でアプリを探す…", pt: "Procurar um aplicativo neste PC…", zh: "在这台电脑上查找应用…", es: "Buscar una aplicación en este equipo…", de: "Auf diesem PC nach einer App suchen …", fr: "Rechercher une application sur ce PC…", tr: "Bu bilgisayarda uygulama ara…", tw: "在此電腦上尋找應用程式…", uk: "Знайти програму на цьому комп'ютері…") }
 
 unsafe fn draw(dc: HDC, cr: RECT, c: &mut Ch) {
     let l = lay(cr.right, cr.bottom);
@@ -174,7 +173,7 @@ unsafe fn draw(dc: HDC, cr: RECT, c: &mut Ch) {
     SelectObject(dc, c.fonts.0 as _);
     let (vis, n) = (visible(&l), c.shown.len());
     if n == 0 {
-        let msg = if c.loading { t!("Загрузка…", "Loading…", ja: "読み込み中…", pt: "Carregando…", zh: "正在加载…", es: "Cargando…", de: "Wird geladen …", fr: "Chargement…", tr: "Yükleniyor…", tw: "載入中…") } else { t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum aplicativo encontrado", zh: "未找到应用", es: "No se encontraron aplicaciones", de: "Keine Apps gefunden", fr: "Aucune application trouvée", tr: "Uygulama bulunamadı", tw: "找不到應用程式") };
+        let msg = if c.loading { t!("Загрузка…", "Loading…", ja: "読み込み中…", pt: "Carregando…", zh: "正在加载…", es: "Cargando…", de: "Wird geladen …", fr: "Chargement…", tr: "Yükleniyor…", tw: "載入中…", uk: "Завантаження…") } else { t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum aplicativo encontrado", zh: "未找到应用", es: "No se encontraron aplicaciones", de: "Keine Apps gefunden", fr: "Aucune application trouvée", tr: "Uygulama bulunamadı", tw: "找不到應用程式", uk: "Програми не знайдено") };
         ui::text(dc, msg, RECT { bottom: l.list.top + l.row * 2, ..l.list }, pal().dim, DT_CENTER);
     }
     IntersectClipRect(dc, l.list.left, l.list.top, l.list.right, l.list.bottom);
@@ -362,7 +361,7 @@ pub(super) unsafe fn choose(h: HWND, file: &Path) {
     AdjustWindowRectEx(&mut r, style, 0, ex);
     let (ww, wh) = (r.right - r.left, r.bottom - r.top);
     let (x, y) = centred(owner, ww, wh);
-    let title = w(t!("Выберите приложение", "Choose an app", ja: "アプリを選択", pt: "Escolha um aplicativo", zh: "选择应用", es: "Elige una aplicación", de: "App auswählen", fr: "Choisir une application", tr: "Bir uygulama seçin", tw: "選擇應用程式"));
+    let title = w(t!("Выберите приложение", "Choose an app", ja: "アプリを選択", pt: "Escolha um aplicativo", zh: "选择应用", es: "Elige una aplicación", de: "App auswählen", fr: "Choisir une application", tr: "Bir uygulama seçin", tw: "選擇應用程式", uk: "Виберіть програму"));
     let win = CreateWindowExW(ex, class.as_ptr(), title.as_ptr(), style, x, y, ww, wh, owner, ptr::null_mut(), inst, ptr::null());
     if win.is_null() {
         CH.set(None);
@@ -374,7 +373,7 @@ pub(super) unsafe fn choose(h: HWND, file: &Path) {
     let l = lay(cr.right, cr.bottom);
     let edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, l.pill.left + sc(38), (l.pill.top + l.pill.bottom - sc(20)) / 2, l.pill.right - l.pill.left - sc(50), sc(20), win, 0 as _, inst, ptr::null());
     SendMessageW(edit, WM_SETFONT, ui_font as usize, 1);
-    SendMessageW(edit, 0x1501, 1, w(t!("Поиск приложений", "Search apps", ja: "アプリを検索", pt: "Pesquisar aplicativos", zh: "搜索应用", es: "Buscar aplicaciones", de: "Apps suchen", fr: "Rechercher des applications", tr: "Uygulama ara", tw: "搜尋應用程式")).as_ptr() as isize); // EM_SETCUEBANNER
+    SendMessageW(edit, 0x1501, 1, w(t!("Поиск приложений", "Search apps", ja: "アプリを検索", pt: "Pesquisar aplicativos", zh: "搜索应用", es: "Buscar aplicaciones", de: "Apps suchen", fr: "Rechercher des applications", tr: "Uygulama ara", tw: "搜尋應用程式", uk: "Пошук програм")).as_ptr() as isize); // EM_SETCUEBANNER
     SetWindowSubclass(edit, Some(edit_proc), 1, 0);
     CH.with_borrow_mut(|c| if let Some(c) = c { c.win = win; c.edit = edit; });
     ui::dark_title(win);

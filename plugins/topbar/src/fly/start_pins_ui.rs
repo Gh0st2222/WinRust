@@ -113,7 +113,7 @@ pub(super) fn default_group_name() -> &'static str {
         fr: "Nouveau groupe",
         tr: "Yeni grup",
         tw: "新群組",
-        ko: "새 그룹"
+        ko: "새 그룹", uk: "Нова група"
     )
 }
 
@@ -207,7 +207,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
                 fr: "Épinglés",
                 tr: "Sabitlenenler",
                 tw: "已釘選",
-                ko: "고정됨"
+                ko: "고정됨", uk: "Закріплені"
             ),
             top: y,
             bottom: y + START_HEADER_H,
@@ -231,7 +231,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
 
     if recent_count > 0 {
         nodes.push(StartNode::SectionHeader {
-            text: t!("Недавние", "Recent", zh: "最近使用", tw: "最近使用"),
+            text: t!("Недавние", "Recent", zh: "最近使用", tw: "最近使用", uk: "Нещодавні"),
             top: y,
             bottom: y + START_HEADER_H,
         });
@@ -268,7 +268,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
                 fr: "Tout",
                 tr: "Tümü",
                 tw: "全部",
-                ko: "모두"
+                ko: "모두", uk: "Усі"
             ),
             top: y,
             bottom: y + START_HEADER_H,
@@ -343,6 +343,12 @@ pub(super) fn pin_tile_rect(w: i32, idx: usize) -> Option<RECT> {
 }
 
 pub(super) fn clamp_start_scroll(w: i32) {
+    if style() == i18n::style::Style::Win7 {
+        let (_, total) = win7_rows();
+        SCROLL_Y.set(SCROLL_Y.get().clamp(0, win7_max_scroll()));
+        SEL.set(SEL.get().min(total.saturating_sub(1)));
+        return;
+    }
     let layout = start_layout(w);
     let max_y = max_scroll_y(layout.content_h);
     SCROLL_Y.set(SCROLL_Y.get().clamp(0, max_y));
@@ -351,6 +357,37 @@ pub(super) fn clamp_start_scroll(w: i32) {
 }
 
 pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
+    // Win7: single-column linear list — Down/Up/Left/Right all move by one row.
+    if style() == i18n::style::Style::Win7 {
+        let (_, total) = win7_rows();
+        if total == 0 {
+            return false;
+        }
+        let cur = SEL.get().min(total - 1);
+        let down = wp == VK_DOWN as usize || wp == VK_RIGHT as usize;
+        let up = wp == VK_UP as usize || wp == VK_LEFT as usize;
+        if !down && !up {
+            return false;
+        }
+        let next = if down { (cur + 1).min(total - 1) } else { cur.saturating_sub(1) };
+        SEL.set(next);
+        // Scroll to keep the selected row in view (logical px; the list ends at the real panel height).
+        let (_, h) = size(Kind::Start);
+        let avail = win7::rows_avail(h);
+        let row_top = win7::TOP_MARGIN + next as i32 * win7::ROW_H;
+        let row_bottom = row_top + win7::ROW_H;
+        let sy = SCROLL_Y.get();
+        let vp_top = win7::TOP_MARGIN + sy;
+        let vp_bottom = vp_top + avail;
+        let mut next_sy = sy;
+        if row_top < vp_top {
+            next_sy = (row_top - win7::TOP_MARGIN).max(0);
+        } else if row_bottom > vp_bottom {
+            next_sy = (row_bottom - avail - win7::TOP_MARGIN).max(0);
+        }
+        SCROLL_Y.set(next_sy.clamp(0, win7::max_scroll(h, total)));
+        return true;
+    }
     let layout = start_layout(w);
     let total = layout.pin_count + layout.app_count;
     if total == 0 {
@@ -448,6 +485,37 @@ pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
 }
 
 pub(super) unsafe fn activate_start_sel(w: i32) -> bool {
+    // Win7: sel is a row index (0..N in the left-column linear list).
+    if style() == i18n::style::Style::Win7 {
+        let (pin_n, total) = win7_rows();
+        if total == 0 {
+            return false;
+        }
+        let sel = SEL.get().min(total - 1);
+        if sel < pin_n {
+            // Activate pinned item: open its app or group.
+            let item = lock_pins().items.get(sel).cloned();
+            match item {
+                Some(crate::start_pins::StartItem::App(path)) => {
+                    launch_path(&path);
+                    return true;
+                }
+                Some(crate::start_pins::StartItem::Group { .. }) => {
+                    // Enter on a group row opens the group card, as in the other styles; Start stays open.
+                    open_pin_group_at(sel, win7::left_row(sel, SCROLL_Y.get()));
+                    return false;
+                }
+                _ => { return false; }
+            }
+        } else {
+            // Launch from filtered list.
+            let ai = sel - pin_n;
+            if launch(ai) {
+                return true;
+            }
+            return false;
+        }
+    }
     let query_empty = QUERY.with_borrow(|q| q.is_empty());
     let pin_count = visible_pin_count(query_empty);
     let sel = SEL.get();
@@ -483,12 +551,18 @@ pub(super) unsafe fn activate_pin_item(w: i32, idx: usize) -> bool {
         }
         Some(crate::start_pins::StartItem::Group { .. }) => {
             let from = pin_tile_rect(w, idx).unwrap_or_else(|| r(w / 2 - 44, list_y(), w / 2 + 44, list_y() + PIN_H));
-            OPEN_PIN_GROUP.set(Some(OpenPinGroup { idx, from, t0: std::time::Instant::now(), scroll_row: 0, sel: 0 }));
-            cancel_group_rename(FH.get());
+            open_pin_group_at(idx, from);
             false
         }
         None => false,
     }
+}
+
+/// Opens the Pinned Group card for pin `idx`, growing from `from` (the clicked tile or row). Shared by every style
+/// that can open a group card, including Win7, where the card grows out of the group's left-column row.
+pub(super) unsafe fn open_pin_group_at(idx: usize, from: RECT) {
+    OPEN_PIN_GROUP.set(Some(OpenPinGroup { idx, from, t0: std::time::Instant::now(), scroll_row: 0, sel: 0 }));
+    cancel_group_rename(FH.get());
 }
 
 pub(super) fn pt_in_rect(rc: RECT, x: i32, y: i32) -> bool {

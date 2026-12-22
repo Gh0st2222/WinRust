@@ -121,6 +121,17 @@ pub(super) fn query_char(c: u32) -> bool {
     })
 }
 
+/// Ctrl+V in the owner-drawn search field: collapse line breaks to spaces, drop other control chars.
+pub(super) fn query_paste(text: &str) -> bool {
+    let one_line = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+    let clean: String = one_line.chars().filter(|ch| !ch.is_control()).collect();
+    if clean.is_empty() { return false }
+    QUERY.with_borrow_mut(|q| {
+        insert(q, &clean);
+        true
+    })
+}
+
 fn compose(result: Option<String>, preedit: String, cursor: i32) -> bool {
     CURSOR.set(usize::try_from(cursor).unwrap_or(usize::MAX));
     PREEDIT.set(preedit);
@@ -248,6 +259,23 @@ fn selection_survives_cancel_and_is_replaced_only_by_the_result() {
     assert!(!SELALL.get());
     assert!(compose(Some("𠮷".into()), String::new(), 0));
     assert_eq!(QUERY.with_borrow(Clone::clone), "中文𠮷");
+}
+
+#[test]
+fn paste_inserts_at_caret_as_single_line_and_replaces_selection() {
+    reset();
+    SELALL.set(false);
+    QUERY.set("abZ".into());
+    assert!(!query_key(VK_LEFT)); // caret before Z
+    assert!(query_paste("hi\r\nthere\u{7f}\u{1}"));
+    assert_eq!(QUERY.with_borrow(Clone::clone), "abhi thereZ");
+    assert!(!query_paste("\u{7f}\u{1}")); // no printable text in the clipboard
+    assert_eq!(QUERY.with_borrow(Clone::clone), "abhi thereZ");
+    QUERY.set("old".into());
+    SELALL.set(true);
+    assert!(query_paste("new"));
+    assert_eq!(QUERY.with_borrow(Clone::clone), "new");
+    assert!(!SELALL.get());
 }
 
 #[test]

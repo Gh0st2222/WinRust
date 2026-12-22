@@ -226,7 +226,7 @@ unsafe fn capture(r: Rt, sound: bool, path: &Path, until: &AtomicBool, gpu: bool
     let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED); // ends with the thread
     let Some(mf) = mp4::Mf::load() else {
-        return Err(t!("В этой Windows нет Media Foundation: установите Media Feature Pack", "This Windows has no Media Foundation: install the Media Feature Pack", ja: "この Windows には Media Foundation がありません。Media Feature Pack をインストールしてください", pt: "Este Windows não tem o Media Foundation: instale o Media Feature Pack", zh: "此 Windows 缺少 Media Foundation：请安装媒体功能包", tw: "此 Windows 缺少 Media Foundation：請安裝媒體功能套件").into());
+        return Err(t!("В этой Windows нет Media Foundation: установите Media Feature Pack", "This Windows has no Media Foundation: install the Media Feature Pack", ja: "この Windows には Media Foundation がありません。Media Feature Pack をインストールしてください", pt: "Este Windows não tem o Media Foundation: instale o Media Feature Pack", zh: "此 Windows 缺少 Media Foundation：请安装媒体功能包", tw: "此 Windows 缺少 Media Foundation：請安裝媒體功能套件", uk: "У цій Windows немає Media Foundation: установіть Media Feature Pack").into());
     };
     let result = open(&mf, r, sound, path, gpu).and_then(|(mut source, out)| {
         #[cfg(test)]
@@ -296,7 +296,7 @@ thread_local! {
 }
 
 pub(crate) fn stop_text() -> &'static str {
-    t!("Стоп", "Stop", ja: "停止", pt: "Parar", zh: "停止", cs: "Zastavit", es: "Detener", de: "Stopp", fr: "Arrêter", tr: "Durdur", tw: "停止", ko: "중지")
+    t!("Стоп", "Stop", ja: "停止", pt: "Parar", zh: "停止", cs: "Zastavit", es: "Detener", de: "Stopp", fr: "Arrêter", tr: "Durdur", tw: "停止", ko: "중지", uk: "Стоп")
 }
 
 unsafe fn font(dpi: i32) -> HFONT {
@@ -399,7 +399,7 @@ unsafe fn draw_pill(dc: HDC, c: RECT, pill: Pill, time: i64, saving: bool) {
     SetTextColor(dc, p.text);
     let one = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
     if saving || time == 0 {
-        let s = if !saving { t!("Запуск…", "Starting…", ja: "開始中…", pt: "Iniciando…", zh: "正在启动…", cs: "Spouštění…", es: "Iniciando…", de: "Startet…", fr: "Démarrage…", tr: "Başlatılıyor…", tw: "正在啟動…", ko: "시작 중…") } else { t!("Сохранение…", "Saving…", ja: "保存中…", pt: "Salvando…", zh: "正在保存…", cs: "Ukládání…", es: "Guardando…", de: "Wird gespeichert…", fr: "Enregistrement…", tr: "Kaydediliyor…", tw: "正在儲存…", ko: "저장 중…") };
+        let s = if !saving { t!("Запуск…", "Starting…", ja: "開始中…", pt: "Iniciando…", zh: "正在启动…", cs: "Spouštění…", es: "Iniciando…", de: "Startet…", fr: "Démarrage…", tr: "Başlatılıyor…", tw: "正在啟動…", ko: "시작 중…", uk: "Запуск…") } else { t!("Сохранение…", "Saving…", ja: "保存中…", pt: "Salvando…", zh: "正在保存…", cs: "Ukládání…", es: "Guardando…", de: "Wird gespeichert…", fr: "Enregistrement…", tr: "Kaydediliyor…", tw: "正在儲存…", ko: "저장 중…", uk: "Збереження…") };
         let mut tr = c;
         DrawTextW(dc, wide(s).as_ptr(), -1, &mut tr, one | DT_CENTER);
     } else {

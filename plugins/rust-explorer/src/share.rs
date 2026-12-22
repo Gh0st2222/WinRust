@@ -194,7 +194,7 @@ pub fn build_entries(paths: &[PathBuf]) -> Vec<ShareEntry> {
 
     push(
         "\u{E72D}",
-        t!("Системный обмен", "Windows Share", ja: "Windows 共有", pt: "Compartilhar do Windows", zh: "系统分享", es: "Compartir de Windows", de: "Windows-Freigabe", fr: "Partage Windows", tr: "Windows Paylaşımı", tw: "系統分享", ko: "Windows 공유").into(),
+        t!("Системный обмен", "Windows Share", ja: "Windows 共有", pt: "Compartilhar do Windows", zh: "系统分享", es: "Compartir de Windows", de: "Windows-Freigabe", fr: "Partage Windows", tr: "Windows Paylaşımı", tw: "系統分享", ko: "Windows 공유", uk: "Системний обмін").into(),
         ShareKind::SystemShare,
         false,
     );
@@ -212,7 +212,7 @@ pub fn build_entries(paths: &[PathBuf]) -> Vec<ShareEntry> {
     }
     push(
         "\u{E713}",
-        t!("Изменить…", "Edit…", ja: "編集…", pt: "Editar…", zh: "编辑…", es: "Editar…", de: "Bearbeiten…", fr: "Modifier…", tr: "Düzenle…", tw: "編輯…", ko: "편집…").into(),
+        t!("Изменить…", "Edit…", ja: "編集…", pt: "Editar…", zh: "编辑…", es: "Editar…", de: "Bearbeiten…", fr: "Modifier…", tr: "Düzenle…", tw: "編輯…", ko: "편집…", uk: "Змінити…").into(),
         ShareKind::OpenConfig,
         true,
     );
@@ -227,7 +227,7 @@ pub unsafe fn append_submenu(parent_menu: HMENU, paths: &[PathBuf]) -> Vec<Share
         if e.sep_before { unsafe { menu::sep(sub) }; }
         unsafe { menu::item(sub, e.id as usize, e.glyph, &e.label, false) };
     }
-    let lbl = t!("Поделиться", "Share", ja: "共有", pt: "Compartilhar", zh: "分享", es: "Compartir", de: "Teilen", fr: "Partager", tr: "Paylaş", tw: "分享", ko: "공유");
+    let lbl = t!("Поделиться", "Share", ja: "共有", pt: "Compartilhar", zh: "分享", es: "Compartir", de: "Teilen", fr: "Partager", tr: "Paylaş", tw: "分享", ko: "공유", uk: "Поділитися");
     unsafe { menu::submenu(parent_menu, "\u{E72D}", lbl, sub) };
     entries
 }
@@ -239,7 +239,7 @@ pub fn execute(h: HWND, id: u32, entries: &[ShareEntry], paths: &[PathBuf]) -> b
     match &entry.kind {
         ShareKind::SystemShare => {
             if let Err(e) = show_system_share(h, paths) {
-                let msg = tf!("Не удалось открыть системный обмен: {}", "Couldn't open Windows Share: {}", ja: "Windows 共有を開けませんでした: {}", pt: "Não foi possível abrir o Compartilhamento do Windows: {}", zh: "无法打开系统分享面板：{}", es: "No se pudo abrir Compartir de Windows: {}", de: "Windows-Freigabe konnte nicht geöffnet werden: {}", fr: "Impossible d’ouvrir le partage Windows : {}", tr: "Windows Paylaşımı açılamadı: {}", tw: "無法開啟系統分享面板：{}", ko: "Windows 공유를 열 수 없습니다: {}", e);
+                let msg = tf!("Не удалось открыть системный обмен: {}", "Couldn't open Windows Share: {}", ja: "Windows 共有を開けませんでした: {}", pt: "Não foi possível abrir o Compartilhamento do Windows: {}", zh: "无法打开系统分享面板：{}", es: "No se pudo abrir Compartir de Windows: {}", de: "Windows-Freigabe konnte nicht geöffnet werden: {}", fr: "Impossible d’ouvrir le partage Windows : {}", tr: "Windows Paylaşımı açılamadı: {}", tw: "無法開啟系統分享面板：{}", ko: "Windows 공유를 열 수 없습니다: {}", uk: "Не вдалося відкрити системний обмін: {}", e);
                 warn(h, &msg);
             }
         }
@@ -339,7 +339,7 @@ fn show_system_share(h: HWND, paths: &[PathBuf]) -> std::result::Result<(), Stri
             let q = cm.QueryContextMenu(menu, 0, 1, 16, CMF_NORMAL);
             if q.is_err() || GetMenuItemCount(Some(menu)) <= 0 {
                 let _ = DestroyMenu(menu);
-                return Err(t!("Системный обмен недоступен для выбранных элементов", "Windows Share is not available for this selection", ja: "この選択では Windows 共有を利用できません", pt: "O Compartilhamento do Windows não está disponível para esta seleção", zh: "当前所选项目不支持系统分享", es: "Compartir de Windows no está disponible para esta selección", de: "Windows-Freigabe ist für diese Auswahl nicht verfügbar", fr: "Le partage Windows n’est pas disponible pour cette sélection", tr: "Windows Paylaşımı bu seçim için kullanılamıyor", tw: "目前所選項目不支援系統分享", ko: "이 선택 항목에서는 Windows 공유를 사용할 수 없습니다").into());
+                return Err(t!("Системный обмен недоступен для выбранных элементов", "Windows Share is not available for this selection", ja: "この選択では Windows 共有を利用できません", pt: "O Compartilhamento do Windows não está disponível para esta seleção", zh: "当前所选项目不支持系统分享", es: "Compartir de Windows no está disponible para esta selección", de: "Windows-Freigabe ist für diese Auswahl nicht verfügbar", fr: "Le partage Windows n’est pas disponible pour cette sélection", tr: "Windows Paylaşımı bu seçim için kullanılamıyor", tw: "目前所選項目不支援系統分享", ko: "이 선택 항목에서는 Windows 공유를 사용할 수 없습니다", uk: "Системний обмін недоступний для вибраних елементів").into());
             }
             let cmd_offset = (0..GetMenuItemCount(Some(menu)))
                 .map(|i| GetMenuItemID(menu, i))

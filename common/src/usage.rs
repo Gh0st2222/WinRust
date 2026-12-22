@@ -71,12 +71,7 @@ pub fn count(name: &str) -> u32 {
 }
 
 fn write_at(path: &std::path::Path, counts: &HashMap<String, u32>) -> bool {
-    let tmp = path.with_extension(format!("txt.{}.tmp", std::process::id()));
-    let ok = std::fs::write(&tmp, format(counts)).is_ok() && std::fs::rename(&tmp, path).is_ok();
-    if !ok {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    ok
+    crate::style::write_atomic_bytes(path, format(counts).as_bytes()).is_ok()
 }
 
 /// Counts one launch of the app called `name`: on top of the file as it is now (the other program may have counted
@@ -117,19 +112,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("topbar-usage.txt");
-        let tmp = path.with_extension(format!("txt.{}.tmp", std::process::id()));
         let counts = HashMap::from([("app".to_string(), 3)]);
         assert!(write_at(&path, &counts));
         assert_eq!(parse(&std::fs::read_to_string(&path).unwrap()), counts);
-        assert!(!tmp.exists());
 
-        // When target path is a directory, rename fails and the temp file must be removed.
+        // When target path is a directory, replacement fails and the temp file must be removed.
         let bad_dir = dir.join("target-is-dir");
         std::fs::create_dir_all(&bad_dir).unwrap();
-        let bad_tmp = bad_dir.with_extension(format!("txt.{}.tmp", std::process::id()));
         assert!(!write_at(&bad_dir, &counts));
-        assert!(!bad_tmp.exists());
 
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
     }
 }

@@ -76,6 +76,15 @@ pub(super) fn charge_bars(ms: u64) -> i32 {
 /// The inside of the battery outlined by `b`: the level; while charging bars that fill up one by one, as on an old Nokia;
 /// plugged in but not charging (full, or held by a charge limit), the level with a bolt.
 pub(super) static CHARGING: AtomicBool = AtomicBool::new(false); // BatteryFlag 8; plugged in alone is not charging
+/// On while Windows' battery saver (or the "best power efficiency" power mode) is in force; read once a second with the
+/// rest of the battery state (quick::energy_saver).
+pub(super) static SAVER: AtomicBool = AtomicBool::new(false);
+
+/// The colour of the PC's battery: green while plugged in, red at 15 % or less, yellow with the power saver on, `normal`
+/// otherwise. Charging and the low warning outrank the saver, as they do on Windows.
+pub(super) fn battery_color(pct: i32, ac: bool, saver: bool, normal: u32) -> u32 {
+    if ac { GOOD } else if pct <= 15 { BAD } else if saver { WARN } else { normal }
+}
 
 pub(super) unsafe fn battery_level(dc: HDC, b: RECT, pct: i32, ac: bool, col: u32) {
     let (left, top, bottom, w) = (b.left + sc(2), b.top + sc(2), b.bottom - sc(2), b.right - b.left - sc(4));
@@ -178,7 +187,17 @@ pub(super) unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, 
         DrawIconEx(dc, x + size - d, y + size - d, badge, d, d, 0, null_mut(), DI_NORMAL);
     } else if let Some(n) = discord_for(wins) {
         count_badge(dc, x, y, size, &discord::label(n));
-    } else if attention && size >= 6 {
+    } else if attention {
+        attention_dot(dc, x, y, size);
+    }
+}
+
+pub(super) unsafe fn tray_attention(dc: HDC, ix: usize, x: i32, y: i32, size: i32) {
+    if flash_phase() && tray_flashing(ix) { attention_dot(dc, x, y, size); }
+}
+
+unsafe fn attention_dot(dc: HDC, x: i32, y: i32, size: i32) {
+    if size >= 6 {
         let d = ((size * 2 + 2) / 5).max(5);
         let rim = (d / 8).max(1);
         // Let the dot overlap the corner slightly, within the button's side padding.
@@ -316,10 +335,11 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let (id, ti) = (k + 1, &t[ix]);
             let y = l.apps.0 + tray::tray_slot(k, has_chevron) as i32 * sc(24);
             glow(dc, TAPP + id as i32, hot == TAPP + id as i32, cell(y, sc(24)), pal().bg, pal().hover, sc(8));
-            if !ti.icon.is_null() && (!tray_flashing(ix) || flash_phase()) {
+            if !ti.icon.is_null() {
                 let r = tray::main_icon_bounds(cr, y);
                 let size = r.right - r.left;
                 icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
+                tray_attention(dc, ix, r.left, r.top, size);
             }
         }
     });
@@ -331,7 +351,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let grp = cell(l.sys.0 + sc(lang_slot() + 2), l.sys.1 - l.sys.0 - sc(lang_slot() + 2));
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
-        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
+        fill(dc, grp, mix(mix(pal().bg, tray::hover::color(), tg), pal().accent, 0.5 * pg), sc(8));
     }
     SelectObject(dc, f_bold);
     if lang_slot() > 0 {
@@ -346,7 +366,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     text(dc, vg, cell(y1, sc(SYS_VOL)), if muted { BAD } else { pal().text }, DT_CENTER);
     let (pct, ac) = BAT.get();
     if pct >= 0 {
-        let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
+        let col = battery_color(pct, ac, SAVER.load(Relaxed), pal().text);
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
         let (bx, by) = (cx - bw / 2 - sc(1), y1 + sc(SYS_VOL));
         fill(dc, RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, col, sc(4));
@@ -408,6 +428,10 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
         fill(dc, cr, 0, 0);
         return dc;
     }
+    if win7() {
+        aero_layer(dc, cr);
+        return dc;
+    }
     // frosted-glass look: a hairline on top, a faint light catch under it, then the panel colour fading in
     let lit = mix(pal().bg, pal().text, 0.045);
     if vert() {
@@ -431,6 +455,45 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
         fill(dc, RECT { left: 0, top: 1, right: cr.right, bottom: 2 }, mix(pal().bg, pal().text, 0.08), 0);
     }
     dc
+}
+
+/// The Windows 7 style's bar background: a sleek dark surface (near-black, a faint vertical gradient, a thin light
+/// catch along the top edge and the hairline facing the windows). The bar is opaque over the desktop; this is the
+/// painted look.
+pub(super) unsafe fn aero_layer(dc: HDC, cr: RECT) {
+    let p = pal();
+    let h = cr.bottom;
+    if vert() {
+        // A vertical bar: the same dark surface, the gradient running left to right, the hairline on the screen side.
+        let w = cr.right;
+        let left = mix(p.bg, 0, 0.12);
+        let right = mix(p.bg, p.text, 0.04);
+        for x in 0..w {
+            let c = if w > 1 { mix(left, right, x as f32 / (w - 1) as f32) } else { right };
+            fill(dc, RECT { left: x, top: 0, right: x + 1, bottom: h }, c, 0);
+        }
+        let left_side = i18n::style::side() == i18n::style::Side::Left;
+        let edge = if left_side { w - 1 } else { 0 };
+        fill(dc, RECT { left: edge, top: 0, right: edge + 1, bottom: h }, mix(p.line, p.text, 0.12), 0);
+        let catch = if left_side { 0 } else { 1 };
+        fill(dc, RECT { left: catch, top: 0, right: catch + 1, bottom: h }, mix(p.bg, p.text, 0.07), 0);
+        return;
+    }
+    // top a touch darker than the bottom
+    let top = mix(p.bg, 0, 0.12);
+    let bottom = mix(p.bg, p.text, 0.04);
+    for y in 0..h {
+        let c = if h > 1 { mix(top, bottom, y as f32 / (h - 1) as f32) } else { bottom };
+        fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, c, 0);
+    }
+    // the light catch under the top edge
+    fill(dc, RECT { left: 0, top: 0, right: cr.right, bottom: (h / 6).max(1) }, mix(p.bg, p.text, 0.025), 0);
+    // the hairline faces the windows
+    let edge = if at_top() { h - 1 } else { 0 };
+    fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, mix(p.line, p.text, 0.10), 0);
+    if !at_top() {
+        fill(dc, RECT { left: 0, top: 1, right: cr.right, bottom: 2 }, mix(p.bg, p.text, 0.07), 0);
+    }
 }
 
 pub(super) fn bar_fonts_key(scale: f32, ui: &str, icon: &str, icon_size: u8) -> u64 {
@@ -566,6 +629,31 @@ pub(crate) fn bar_alpha() -> u8 {
     ((255 * i18n::style::bar_opacity() as u32 / 100) as u8).max(1)
 }
 
+/// Vertical inset of the bar's buttons from the bar's top and bottom edges; the Windows 7 style is a little lower.
+pub(crate) fn bar_btn_inset() -> i32 {
+    sc(if win7() { 5 } else { 4 })
+}
+
+/// Corner radius of the bar's app buttons.
+pub(crate) fn bar_btn_rad() -> i32 {
+    sc(if win7() { 7 } else { 8 })
+}
+
+/// Distance from a button's bottom edge to the running-app mark.
+pub(crate) fn bar_mark_gap() -> i32 {
+    sc(if win7() { 3 } else { 4 })
+}
+
+/// Left padding of a labeled button and the gap between its icon and its label.
+pub(crate) fn bar_label_pad() -> (i32, i32) {
+    if win7() { (sc(7), sc(5)) } else { (sc(8), sc(6)) }
+}
+
+/// Largest icon a compact (icon-only) bar button draws.
+pub(crate) fn bar_compact_icon() -> i32 {
+    if win7() { icon_px().min(sc(22)) } else { icon_px() }
+}
+
 pub(super) unsafe fn paint(hwnd: HWND) {
     let _t = liquid::Span::new("bar-frame");
     let mut ps: PAINTSTRUCT = zeroed();
@@ -623,13 +711,16 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     }
     let l = layout(cr.right);
     let fg = GetForegroundWindow();
-    let (top, bot) = (sc(4), h - sc(4));
+    let inset = bar_btn_inset();
+    let (top, bot) = (inset, h - inset);
     let mid = (top + bot) / 2;
     let cell = |x: i32, w: i32| RECT { left: x, top, right: x + w, bottom: bot };
     // a button being dragged follows the pointer (drawn last, on top); the others glide to their slots
     let dragging = BUTTON_DRAG.with_borrow(|d| d.as_ref().filter(|d| d.moved).map(|d| (d.button.clone(), d.cur_x - d.grab)));
     let hot = if dragging.is_some() { -1 } else { HOT.get() };
     let active_bg = mix(pal().active, pal().accent, 0.12); // the focused app's button: a hint of the accent, not plain grey
+    let rad = bar_btn_rad();
+    let mark_gap = bar_mark_gap();
 
     paint_lead(dc, &l, hot, f_glyph, cell);
 
@@ -658,12 +749,12 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let (th, ta, tp) = (if lifted { 1.0 } else { hv(i as i32, hot == i as i32) }, hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
-                fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
+                fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), rad);
             } else if labeled {
-                fill(dc, r, mix(pal().bg, pal().text, 0.05), sc(8));
+                fill(dc, r, mix(pal().bg, pal().text, 0.05), rad);
             }
             if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
+                fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
             }
             if i == 0 {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
@@ -677,23 +768,25 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
             if labeled {
                 let isz = (icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12))) as f32 * (1.0 - 0.10 * tp)) as i32;
-                let ix = x + sc(8);
+                let (pl, gl) = bar_label_pad();
+                let ix = x + pl;
                 task_icon(dc, ic, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
-                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
+                text(dc, &b.title, RECT { left: ix + isz + gl, top, right: x + bw - pl, bottom: bot - sc(2) }, tc, DT_LEFT);
                 let pw = sc(8) + (sc(16) as f32 * ta) as i32;
-                let py = bot - sc(4);
+                let py = bot - mark_gap;
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
                 app_mark(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, bw, &b.wins, col, act || att, false);
             } else {
                 // squeezes a little on click, lifts a pixel on hover; the size itself never changes
-                let isz = (icon_px().min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
+                let want = bar_compact_icon();
+                let isz = (want.min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
                 task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 if !b.wins.is_empty() {
                     let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                     let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active
-                    let py = bot - sc(4);
+                    let py = bot - mark_gap;
                     let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
                     let pill = app_mark(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, bw, &b.wins, col, act || att, false);
                     if pill && b.wins.len() > 1 {
@@ -727,10 +820,11 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let (id, ti) = (k + 1, &t[ix]);
             let x = l.apps.0 + tray::tray_slot(k, has_chevron) as i32 * sc(24);
             glow(dc, TAPP + id as i32, hot == TAPP + id as i32, cell(x, sc(24)), pal().bg, pal().hover, sc(8));
-            if !ti.icon.is_null() && (!tray_flashing(ix) || flash_phase()) {
+            if !ti.icon.is_null() {
                 let r = tray::main_icon_bounds(cr, x);
                 let size = r.right - r.left;
                 icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
+                tray_attention(dc, ix, r.left, r.top, size);
             }
         }
     });
@@ -746,7 +840,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     let grp = RECT { left: tb.left + sc(lang_slot() + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
-        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
+        fill(dc, grp, mix(mix(pal().bg, tray::hover::color(), tg), pal().accent, 0.5 * pg), sc(8));
     }
     let x = tb.left + sc(lang_slot());
     SelectObject(dc, f_bold);
@@ -762,7 +856,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     let (pct, ac) = BAT.get();
     if pct >= 0 {
         let x = xv + sc(SYS_VOL);
-        let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
+        let col = battery_color(pct, ac, SAVER.load(Relaxed), pal().text);
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
         let by = mid - bh / 2;
         fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(4)); // outline
@@ -790,6 +884,18 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    // Windows 7: the show-desktop strip at the bar's right end — layout() reserves sc(showdesk_w()) right of the
+    // clock, and hit() sends a click there to SHOWDESK (#87's sliver, now wide enough to aim at)
+    if win7() && !vert() {
+        let sd = RECT { left: l.clock.1, top, right: cr.right, bottom: bot };
+        let t = hv(SHOWDESK, hot == SHOWDESK);
+        let p = pal();
+        if t > 0.01 {
+            fill(dc, sd, mix(mix(p.bg, p.text, 0.06), p.hover, t), 0);
+        }
+        let (hw, hx) = (sc(1).max(1), sd.left - sc(1).max(1));
+        fill(dc, RECT { left: hx, top, right: hx + hw, bottom: bot }, mix(p.bg, p.line, 0.6 + 0.4 * t), 0);
+    }
     }
 
     if style().glass() {
@@ -819,6 +925,10 @@ pub(super) fn navigation_px(r: RECT) -> Option<i32> {
 }
 
 pub(super) unsafe fn start_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
+    if win7() {
+        win10_logo(dc, r, hover, press);
+        return;
+    }
     let (cx, mid) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     let g = sc(1).max(1);
     let size = navigation_px(r);
@@ -834,12 +944,83 @@ pub(super) unsafe fn start_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
     }
 }
 
+/// The Windows 10 Start logo: four light panes in a gentle perspective (the right side a little taller), growing on
+/// hover and squeezing on click. On the dark Windows 7 bar it is the classic white logo with a hint of the accent.
+unsafe fn win10_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
+    use windows_sys::Win32::Graphics::GdiPlus::{GdipFillPolygonI, Point};
+    let p = pal();
+    let (cx, cy) = ((r.left + r.right) as f32 / 2.0, (r.top + r.bottom) as f32 / 2.0);
+    let side = (((r.bottom - r.top) as f32 * 0.40) * (1.0 + 0.08 * hover) * (1.0 - 0.10 * press)).max(6.0);
+    let col = mix(p.text, p.accent, (0.55 * hover).min(1.0));
+    let (x0, x1) = (cx - side / 2.0, cx + side / 2.0);
+    let (tl, bl) = (cy - side * 0.42, cy + side * 0.42);
+    let (tr, br) = (cy - side * 0.50, cy + side * 0.50);
+    let gap = (side * 0.085).max(1.0);
+    let half = gap / 2.0;
+    let xm = (x0 + x1) / 2.0;
+    let edge = |x: f32| {
+        let t = ((x - x0) / side).clamp(0.0, 1.0);
+        (tl + (tr - tl) * t, bl + (br - bl) * t)
+    };
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        // no GDI+: four plain panes, better than nothing
+        let q = side * 0.42;
+        for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let l = (cx + sx * (q + gap) / 2.0 - q / 2.0).round() as i32;
+            let t = (cy + sy * (q + gap) / 2.0 - q / 2.0).round() as i32;
+            fill(dc, RECT { left: l, top: t, right: l + q.round() as i32, bottom: t + q.round() as i32 }, col, 0);
+        }
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let mut br: *mut GpSolidFill = null_mut();
+    let argb = 0xFF00_0000 | (col & 255) << 16 | (col & 0xFF00) | (col >> 16 & 255);
+    GdipCreateSolidFill(argb, &mut br);
+    let pane = |xa: f32, xb: f32, top: bool| {
+        if br.is_null() {
+            return;
+        }
+        let (ta, ba) = edge(xa);
+        let (tb, bb) = edge(xb);
+        let (ma, mb) = ((ta + ba) / 2.0, (tb + bb) / 2.0);
+        let q = |x: f32, y: f32| Point { X: x.round() as i32, Y: y.round() as i32 };
+        let pts = if top { [q(xa, ta), q(xb, tb), q(xb, mb - half), q(xa, ma - half)] } else { [q(xa, ma + half), q(xb, mb + half), q(xb, bb), q(xa, ba)] };
+        GdipFillPolygonI(g, br as *mut GpBrush, pts.as_ptr(), 4, FillModeAlternate);
+    };
+    for (xa, xb) in [(x0, xm - half), (xm + half, x1)] {
+        pane(xa, xb, true);
+        pane(xa, xb, false);
+    }
+    if !br.is_null() {
+        GdipDeleteBrush(br as *mut GpBrush);
+    }
+    GdipDeleteGraphics(g);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FrameBuf, frame_buffer, replace_dc_bitmap};
+    use super::{FrameBuf, battery_color, frame_buffer, replace_dc_bitmap};
     use std::cell::Cell;
     use std::ptr::null_mut;
     use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetCurrentObject, GetDC, OBJ_BITMAP, ReleaseDC, SelectObject};
+
+    #[test]
+    fn battery_colour_prefers_charging_and_low_over_the_power_saver() {
+        let (normal, good, warn, bad) = (0x0011_2233, crate::GOOD, crate::WARN, crate::BAD);
+        // plugged in: green, though the saver is on and the level is low
+        assert_eq!(battery_color(80, true, true, normal), good);
+        assert_eq!(battery_color(15, true, false, normal), good);
+        // 15 % or less on battery: red, even with the saver on
+        assert_eq!(battery_color(15, false, true, normal), bad);
+        assert_eq!(battery_color(15, false, false, normal), bad);
+        // the saver turns the battery yellow above the warning level
+        assert_eq!(battery_color(16, false, true, normal), warn);
+        assert_eq!(battery_color(80, false, true, normal), warn);
+        // nothing on: the bar's text colour
+        assert_eq!(battery_color(80, false, false, normal), normal);
+    }
 
     #[test]
     fn replacing_cached_bg_bitmap_swaps_safely_and_keeps_old_on_null() {
