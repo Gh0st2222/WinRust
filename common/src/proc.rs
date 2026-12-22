@@ -153,8 +153,11 @@ fn is_shell_cmdline(c: &str) -> bool {
     if !exe.to_ascii_lowercase().ends_with("explorer.exe") {
         return false;
     }
-    // The remainder must be empty or consist solely of switches.
-    rest.split_whitespace().all(|tok| tok.starts_with('/'))
+    // The remainder must be empty or consist solely of simple switches. Switches with a comma or a path
+    // (`/e,C:\Users`, `/select,...`, `/root,...`, `/factory,{...}`) start folder windows or the COM host.
+    rest.split_whitespace().all(|tok| {
+        tok.strip_prefix('/').is_some_and(|name| !name.is_empty() && !name.contains([',', '\\', '/', ':', '"']))
+    })
 }
 
 /// Pids of the explorer.exe processes that are a shell.
@@ -203,8 +206,13 @@ mod tests {
         assert!(is_shell_cmdline(r#""C:\Windows\EXPLORER.EXE" /NoUACCheck "#));
         assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /LOADSAVEDWINDOWS"));
         assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /NoUACCheck /LOADSAVEDWINDOWS"));
+        assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /SomeNewSwitch"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe C:\Users"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /factory,{5BD95610-9434-43C2-886C-57852CC8A120} -Embedding"));
+        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /e,C:\Users"));
+        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /root,C:\Users"));
+        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /select,C:\Users\a.txt"));
+        assert!(!is_shell_cmdline(r#"C:\Windows\explorer.exe /select,"C:\Users\a b.txt""#));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe ms-settings:"));
     }
 
