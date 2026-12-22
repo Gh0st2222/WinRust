@@ -349,6 +349,11 @@ pub fn is_installed(project: &str) -> bool {
     install_dir(project).join("winrust.toml").is_file()
 }
 
+/// URL of an author's projects page (GitHub profile).
+pub fn author_url(author: &str) -> String {
+    format!("https://github.com/{author}")
+}
+
 /// URL of a GitHub Discussion for likes/comments on a project.
 pub fn discussion_url(repo: &str, number: u32) -> String {
     format!("https://github.com/{repo}/discussions/{number}")
