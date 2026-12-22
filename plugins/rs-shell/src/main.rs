@@ -613,7 +613,6 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     let replace = policy.replace;
     let mut native_retry = Instant::now();
     let (mut starts, mut misses, mut dmiss, mut stable, mut killed) = (0, 0, 0, 0, false);
-    let mut last_rekill: Option<Instant> = None;
     let mut runtime_check: Option<Instant> = None;
     let began = Instant::now();
     let mut since = began; // the first of the bar restarts being counted
@@ -674,13 +673,13 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
         dmiss = if policy.custom_desktop && desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
         if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
         // After we ended the shell Explorer, a stray one may come back (Settings, an app, or a restart). End it again,
-        // unless it is only lent by Settings, with a cooldown so we do not thrash.
+        // unless it is only lent by Settings. Kill promptly (no long cooldown) so a stray never stays visible for more
+        // than one 3 s poll tick; the tick itself bounds how often we act.
         if replace && killed && !winrust_common::settings::explorer_lent() {
             let explorers = winrust_common::proc::shell_explorers();
-            if !explorers.is_empty() && last_rekill.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+            if !explorers.is_empty() {
                 log(&format!("stray shell explorer detected: {}", explorers.len()));
                 kill_shell_explorer();
-                last_rekill = Some(Instant::now());
             }
         }
         if bar_up() { misses = 0; continue; }

@@ -137,15 +137,24 @@ pub fn kill(pid: u32) {
 /// An explorer.exe started with no path: the one that runs as the shell. Folder windows (started with a path) and the COM host
 /// (`/factory ... -Embedding`) are other explorer.exe processes and must stay.
 fn is_shell_cmdline(c: &str) -> bool {
-    let mut s = c.trim_end().to_ascii_lowercase();
-    // Switches Windows adds to the shell's own start (#512: /LOADSAVEDWINDOWS after a restart).
-    while let Some(r) = ["/nouaccheck", "/loadsavedwindows"].iter().find_map(|f| s.strip_suffix(f)) {
-        if !r.ends_with(char::is_whitespace) {
-            return false;
+    let c = c.trim();
+    // Extract the executable token (possibly quoted).
+    let (exe, rest) = if let Some(stripped) = c.strip_prefix('"') {
+        match stripped.find('"') {
+            Some(i) => (&stripped[..i], stripped[i + 1..].trim()),
+            None => return false,
         }
-        s = r.trim_end().to_string();
+    } else {
+        match c.find(char::is_whitespace) {
+            Some(i) => (&c[..i], c[i..].trim()),
+            None => (c, ""),
+        }
+    };
+    if !exe.to_ascii_lowercase().ends_with("explorer.exe") {
+        return false;
     }
-    s.strip_suffix('"').unwrap_or(&s).ends_with("explorer.exe")
+    // The remainder must be empty or consist solely of switches.
+    rest.split_whitespace().all(|tok| tok.starts_with('/'))
 }
 
 /// Pids of the explorer.exe processes that are a shell.
