@@ -474,7 +474,8 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
         Some(Hit::Issue) => {
             let version = winrust_common::install::installed_version().unwrap_or_else(|| "unknown".to_string());
             let body = winrust_common::store::issue_tool_body("Bug", "", &version, winrust_common::windows_build(), None);
-            let url = winrust_common::store::issue_url("HuhDept/WinRust", "Issue from WinRust store", &body);
+            let title = t!("Проблема из магазина модов WinRust", "Issue from WinRust store", ja: "WinRust MOD ストアからの報告", pt: "Problema da loja de mods da WinRust", zh: "来自 WinRust 模组商店的问题", cs: "Problém z obchodu s mody WinRust", es: "Problema de la tienda de mods de WinRust", de: "Problem aus dem WinRust Mod-Store", fr: "Problème depuis la boutique de mods WinRust", tr: "WinRust mod mağazasından sorun", tw: "來自 WinRust 模組商店的問題", ko: "WinRust 모드 스토어에서 보낸 문제");
+            let url = winrust_common::store::issue_url("HuhDept/WinRust", title, &body);
             let _ = winrust_common::store::open_in_browser(&url);
         }
         _ => return,
@@ -682,7 +683,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
         (Hit::Folder, "\u{E838}", t!("Папка модов", "Mods folder", ja: "MOD フォルダー", pt: "Pasta de mods", zh: "模组文件夹", es: "Carpeta de mods", de: "Mods-Ordner", fr: "Dossier des mods", tr: "Mod klasörü", tw: "模組資料夾"), SIDE, SIDE + 160),
         (Hit::Howto, "\u{E897}", t!("Как писать моды", "How to write mods", ja: "MOD の書き方", pt: "Como escrever mods", zh: "如何编写模组", es: "Cómo escribir mods", de: "So schreibt man Mods", fr: "Comment créer des mods", tr: "Mod yazma rehberi", tw: "如何編寫模組"), SIDE + 172, SIDE + 380),
         (Hit::NewMod, "\u{E70F}", t!("Новый мод", "New mod", ja: "新しい MOD", pt: "Novo mod", zh: "新建模组", es: "Nuevo mod", de: "Neuer Mod", fr: "Nouveau mod", tr: "Yeni mod", tw: "新增模組"), SIDE + 392, SIDE + 560),
-        (Hit::Issue, "\u{E9CE}", t!("Сообщить о проблеме", "Report an issue", ja: "問題を報告", pt: "Reportar um problema", zh: "报告问题", es: "Informar de un problema", de: "Problem melden", fr: "Signaler un problème", tr: "Sorun bildir", tw: "回報問題"), SIDE + 572, SIDE + 760),
+        (Hit::Issue, "\u{E9CE}", t!("Сообщить о проблеме", "Report an issue", ja: "問題を報告", pt: "Reportar um problema", zh: "报告问题", cs: "Nahlásit problém", es: "Informar de un problema", de: "Problem melden", fr: "Signaler un problème", tr: "Sorun bildir", tw: "回報問題", ko: "문제 신고"), SIDE + 572, SIDE + 760),
     ] {
         let c = if hover == Some(hit) { acc } else { dim };
         text(dc, fonts[F_GLYPH], c, rect((l, SH - FOOT_H, l + 22, SH)), glyph, DT_SINGLELINE | DT_VCENTER);

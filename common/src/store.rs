@@ -338,26 +338,54 @@ pub fn url_encode(s: &str) -> String {
     out
 }
 
+/// True when `project` is safe to use as a folder name under `%LOCALAPPDATA%\WinRust\store`:
+/// ASCII letters, digits, space, `.`, `_` and `-` only, not empty, not `.` or `..`.
+pub fn safe_project_name(project: &str) -> bool {
+    let n = project.trim();
+    !n.is_empty()
+        && n != "."
+        && n != ".."
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
+}
+
 /// Per-user install folder for an approved project (never under Program Files).
-pub fn install_dir(project: &str) -> std::path::PathBuf {
+/// Returns `None` for a name that is not safe to use as a folder name.
+pub fn install_dir(project: &str) -> Option<std::path::PathBuf> {
+    if !safe_project_name(project) {
+        return None;
+    }
     let base = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    base.join("WinRust").join("store").join(project)
+    Some(base.join("WinRust").join("store").join(project.trim()))
 }
 
 /// True if a project is installed per user.
 pub fn is_installed(project: &str) -> bool {
-    install_dir(project).join("winrust.toml").is_file()
+    install_dir(project).is_some_and(|d| d.join("winrust.toml").is_file())
 }
 
 /// Remove a project installed per user. Returns Ok even if the folder is already gone.
 pub fn remove_project(project: &str) -> Result<(), String> {
-    let d = install_dir(project);
+    let Some(d) = install_dir(project) else {
+        return Err("unsafe project name".into());
+    };
     if d.exists() {
         std::fs::remove_dir_all(&d).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// The file name a download URL writes to when it is not a zip: the last path segment,
+/// with any directory part stripped, falling back to `app.bin`.
+pub fn download_file_name(url: &str) -> String {
+    let last = url.rsplit('/').next().unwrap_or("");
+    std::path::Path::new(last)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .unwrap_or("app.bin")
+        .to_string()
 }
 
 /// Fetch the raw manifest text from a repository at a pinned commit. None on failure.
@@ -442,13 +470,13 @@ pub fn install_project(entry: &IndexEntry) -> Result<std::path::PathBuf, String>
     if sha256_hex(&bytes).to_lowercase() != manifest.sha256.to_lowercase() {
         return Err("download hash does not match the manifest".into());
     }
-    let dir = install_dir(&entry.name);
+    let dir = install_dir(&entry.name).ok_or_else(|| "unsafe project name".to_string())?;
     let _ = remove_project(&entry.name);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if bytes.starts_with(b"PK") {
         extract_zip(&bytes, &dir)?;
     } else {
-        let fname = manifest.download.rsplit('/').next().unwrap_or("app.bin");
+        let fname = download_file_name(&manifest.download);
         std::fs::write(dir.join(fname), &bytes).map_err(|e| e.to_string())?;
     }
     if let Some(text) = fetch_manifest_text(&entry.repo, &entry.commit) {
@@ -467,21 +495,7 @@ pub fn discussion_url(repo: &str, number: u32) -> String {
 
 /// Open a URL in the default browser. Returns true on success.
 pub fn open_in_browser(url: &str) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        Command::new("cmd")
-            .args(["/c", "start", "", url])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .spawn()
-            .is_ok()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = url;
-        false
-    }
+    crate::launch::url(url)
 }
 
 /// Build the body for the issue tool: type, description, version info, optional logs.
@@ -632,6 +646,29 @@ permissions = ["network"]
     #[test]
     fn advisory_url_is_private() {
         assert_eq!(advisory_url("o/r"), "https://github.com/o/r/security/advisories/new");
+    }
+
+    #[test]
+    fn project_names_cannot_escape_the_store_folder() {
+        for bad in ["", "   ", ".", "..", "../evil", "a/b", "a\\b", "C:evil", "a:b", "a\0b"] {
+            assert!(!safe_project_name(bad), "accepted {bad:?}");
+            assert!(install_dir(bad).is_none(), "install_dir accepted {bad:?}");
+            assert!(remove_project(bad).is_err(), "remove_project accepted {bad:?}");
+        }
+        for good in ["Deskpet", "my app", "app_v2", "app-2.0"] {
+            assert!(safe_project_name(good), "rejected {good:?}");
+            assert!(install_dir(good).is_some());
+        }
+    }
+
+    #[test]
+    fn download_file_name_strips_directories() {
+        assert_eq!(download_file_name("https://host/app.zip"), "app.zip");
+        assert_eq!(download_file_name("https://host/"), "app.bin");
+        assert_eq!(download_file_name("https://host/.."), "app.bin");
+        assert_eq!(download_file_name("https://host/dir/"), "app.bin");
+        let n = download_file_name("https://host/..\\..\\evil.exe");
+        assert!(!n.contains('/') && !n.contains('\\'), "kept a path separator: {n:?}");
     }
 
     #[test]

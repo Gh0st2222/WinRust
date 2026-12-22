@@ -3,7 +3,7 @@
 //! category, "Reviewed" badge, Open (author page) / Remove, and a "Report an issue" footer link.
 use super::*;
 use winrust_common::store;
-use winrust_common::t;
+use winrust_common::{t, tf};
 use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP, WS_MINIMIZEBOX, WS_SYSMENU, WS_EX_APPWINDOW};
 
 const AW: i32 = 760;
@@ -32,7 +32,7 @@ pub enum Hit {
 struct St {
     hwnd: isize,
     scale: f32,
-    fonts: Vec<isize>,
+    fonts: std::collections::HashMap<(i32, i32), isize>,
     list: Option<Option<Vec<store::IndexEntry>>>, // None: loading; Some(None): no connection
     filter: String,
     scroll: i32,
@@ -64,7 +64,7 @@ pub unsafe fn open(_main: HWND) {
     GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mut mi);
     let wa = mi.rcWork;
     let (w, h) = (((AW as f32 * sc) as i32).min(wa.right - wa.left), ((AH as f32 * sc) as i32).min(wa.bottom - wa.top));
-    let title = wide(t!("Магазин приложений WinRust", "WinRust app store", ja: "WinRust アプリストア", pt: "Loja de apps da WinRust", zh: "WinRust 应用商店", tw: "WinRust 應用程式商店"));
+    let title = wide(t!("Магазин приложений WinRust", "WinRust app store", ja: "WinRust アプリストア", pt: "Loja de apps da WinRust", zh: "WinRust 应用商店", cs: "Obchod s aplikacemi WinRust", es: "Tienda de apps de WinRust", de: "WinRust App-Store", fr: "Boutique d’applications WinRust", tr: "WinRust uygulama mağazası", tw: "WinRust 應用程式商店", ko: "WinRust 앱 스토어"));
     let hw = CreateWindowExW(WS_EX_APPWINDOW, cls.as_ptr(), title.as_ptr(), WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
         wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2, w, h,
         null_mut(), null_mut(), GetModuleHandleW(null()), null());
@@ -77,7 +77,6 @@ pub unsafe fn open(_main: HWND) {
 }
 
 unsafe fn restyle(h: HWND) {
-    let scale = ss(|s| s.scale);
     let round = if style().square() { 1i32 } else { 2i32 };
     let dark = !style().light() as i32;
     let border = rgb(c_border()) as i32;
@@ -85,10 +84,8 @@ unsafe fn restyle(h: HWND) {
     DwmSetWindowAttribute(h, 20, &dark as *const _ as _, 4);
     DwmSetWindowAttribute(h, 34, &border as *const _ as _, 4);
     winrust_common::icons::apply(h, 1);
-    let f = |px: i32, w: i32, face: &str| CreateFontW(-((px as f32 * scale).round() as i32), 0,0,0, w,0,0,0, DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0, wide(face).as_ptr()) as isize;
-    let (face, _) = (ui_face(), winrust_common::style::icon_face());
-    let fonts = vec![f(14, 700, face), f(15, 700, face), f(12, 400, face), f(11, 400, face), f(12, 600, face)];
-    for old in ss(|s| std::mem::replace(&mut s.fonts, fonts)) { DeleteObject(old as _); }
+    // fonts are created on demand in draw_text and cached by (size, weight); a style change drops the cache
+    for old in ss(|s| std::mem::take(&mut s.fonts)) { DeleteObject(old.1 as _); }
 }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -159,7 +156,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_ERASEBKGND => 1,
         WM_PAINT => { paint(h); 0 }
-        WM_DESTROY => { for f in ss(|s| std::mem::take(&mut s.fonts)) { DeleteObject(f as _); } ss(|s| s.hwnd = 0); 0 }
+        WM_DESTROY => { for f in ss(|s| std::mem::take(&mut s.fonts)) { DeleteObject(f.1 as _); } ss(|s| s.hwnd = 0); 0 }
         _ => DefWindowProcW(h, m, wp, lp),
     }
 }
@@ -250,7 +247,7 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
                     unsafe {
                         let msg = match res {
                             Ok(_) => String::new(),
-                            Err(err) => format!("Install failed: {err}"),
+                            Err(err) => tf!("Не удалось установить: {err}", "Install failed: {err}", ja: "インストールに失敗しました: {err}", pt: "Falha na instalação: {err}", zh: "安装失败：{err}", cs: "Instalace selhala: {err}", es: "Error de instalación: {err}", de: "Installation fehlgeschlagen: {err}", fr: "Échec de l’installation : {err}", tr: "Yükleme başarısız: {err}", tw: "安裝失敗：{err}", ko: "설치 실패: {err}"),
                         };
                         PostMessageW(hw as HWND, WM_APPS_INSTALL_DONE, 0, Box::into_raw(Box::new(msg)) as isize);
                     }
@@ -260,7 +257,8 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
         Some(Hit::Report) => {
             let version = winrust_common::install::installed_version().unwrap_or_else(|| "unknown".to_string());
             let body = store::issue_tool_body("Bug", "", &version, winrust_common::windows_build(), None);
-            let url = store::issue_url("HuhDept/WinRust", "Issue from WinRust app store", &body);
+            let title = t!("Проблема из магазина приложений WinRust", "Issue from WinRust app store", ja: "WinRust アプリストアからの報告", pt: "Problema da loja de apps da WinRust", zh: "来自 WinRust 应用商店的问题", cs: "Problém z obchodu s aplikacemi WinRust", es: "Problema de la tienda de apps de WinRust", de: "Problem aus dem WinRust App-Store", fr: "Problème depuis la boutique d’applications WinRust", tr: "WinRust uygulama mağazasından sorun", tw: "來自 WinRust 應用程式商店的問題", ko: "WinRust 앱 스토어에서 보낸 문제");
+            let url = store::issue_url("HuhDept/WinRust", title, &body);
             let _ = store::open_in_browser(&url);
         }
         _ => {}
@@ -280,16 +278,15 @@ unsafe fn paint(h: HWND) {
     let (bg, txt, dim, acc) = (c_bg(), c_text(), c_dim(), c_accent());
     fill(dc, 0, 0, rc.right, rc.bottom, bg);
     fill(dc, 0, 0, rc.right, p(TITLE_H), HEAD);
-    let fonts = ss(|s| s.fonts.clone());
     // title
-    draw_text(dc, "WinRust app store", p(24), p(12), txt, 14, 700, sc, &fonts);
+    draw_text(dc, t!("Магазин приложений WinRust", "WinRust app store", ja: "WinRust アプリストア", pt: "Loja de apps da WinRust", zh: "WinRust 应用商店", cs: "Obchod s aplikacemi WinRust", es: "Tienda de apps de WinRust", de: "WinRust App-Store", fr: "Boutique d’applications WinRust", tr: "WinRust uygulama mağazası", tw: "WinRust 應用程式商店", ko: "WinRust 앱 스토어"), p(24), p(12), txt, 14, 700, sc);
     // search box
     let sb = (p(SIDE), p(62), p(AW - SIDE), p(102));
     let br = CreateSolidBrush(rgb(c_menu_bg())); let rr = RECT { left: sb.0, top: sb.1, right: sb.2, bottom: sb.3 }; FillRect(dc, &rr, br); DeleteObject(br);
     let filt = ss(|s| s.filter.clone());
-    let placeholder = if filt.is_empty() { t!("Поиск проектов", "Search projects", ja: "プロジェクト検索", pt: "Buscar projetos", zh: "搜索项目", tw: "搜尋專案").to_string() } else { filt };
+    let placeholder = if filt.is_empty() { t!("Поиск проектов", "Search projects", ja: "プロジェクト検索", pt: "Buscar projetos", zh: "搜索项目", cs: "Hledat projekty", es: "Buscar proyectos", de: "Projekte suchen", fr: "Rechercher des projets", tr: "Proje ara", tw: "搜尋專案", ko: "프로젝트 검색").to_string() } else { filt };
     let col = if ss(|s| s.filter.is_empty()) { dim } else { txt };
-    draw_text(dc, &placeholder, sb.0 + p(12), sb.1 + p(4), col, 12, 400, sc, &fonts);
+    draw_text(dc, &placeholder, sb.0 + p(12), sb.1 + p(4), col, 12, 400, sc);
     // cards
     let rows = shown();
     let scroll = ss(|s| s.scroll);
@@ -302,19 +299,19 @@ unsafe fn paint(h: HWND) {
         let cb = CreateSolidBrush(rgb(c_menu_bg())); let cr_ = RECT { left: p(r.0), top: p(r.1), right: p(r.2), bottom: p(r.3) }; FillRect(dc, &cr_, cb); DeleteObject(cb);
         let tx = p(r.0) + p(12);
         let ty = p(r.1) + p(10);
-        draw_text(dc, &e.name, tx, ty, txt, 13, 700, sc, &fonts);
-        draw_text(dc, &format!("by {}", e.author), tx, ty + p(20), dim, 11, 400, sc, &fonts);
-        draw_text(dc, &e.category, tx, ty + p(38), dim, 11, 400, sc, &fonts);
+        draw_text(dc, &e.name, tx, ty, txt, 13, 700, sc);
+        draw_text(dc, &tf!("от {}", "by {}", ja: "作者 {}", pt: "por {}", zh: "作者 {}", cs: "od {}", es: "por {}", de: "von {}", fr: "par {}", tr: "geliştiren: {}", tw: "作者 {}", ko: "제작: {}", e.author), tx, ty + p(20), dim, 11, 400, sc);
+        draw_text(dc, &e.category, tx, ty + p(38), dim, 11, 400, sc);
         // Reviewed badge
-        let badge = t!("Проверено", "Reviewed", ja: "レビュー済み", pt: "Revisado", zh: "已审核", tw: "已審核");
-        draw_text(dc, badge, tx, ty + p(56), acc, 10, 700, sc, &fonts);
+        let badge = t!("Проверено", "Reviewed", ja: "レビュー済み", pt: "Revisado", zh: "已审核", cs: "Zkontrolováno", es: "Revisado", de: "Geprüft", fr: "Vérifié", tr: "İncelendi", tw: "已審核", ko: "검토됨");
+        draw_text(dc, badge, tx, ty + p(56), acc, 10, 700, sc);
         // button
         let br = button_rect(r);
         let installed = store::is_installed(&e.name);
-        let label = if installed { t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除", tw: "移除").to_string() } else { t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装", tw: "安裝").to_string() };
+        let label = if installed { t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除", cs: "Odebrat", es: "Quitar", de: "Entfernen", fr: "Supprimer", tr: "Kaldır", tw: "移除", ko: "제거").to_string() } else { t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装", cs: "Nainstalovat", es: "Instalar", de: "Installieren", fr: "Installer", tr: "Yükle", tw: "安裝", ko: "설치").to_string() };
         let bb = CreateSolidBrush(rgb(if installed { (0x80,0x40,0x40) } else { acc })); let brr = RECT { left: p(br.0), top: p(br.1), right: p(br.2), bottom: p(br.3) }; FillRect(dc, &brr, bb); DeleteObject(bb);
         let fg = if installed { txt } else { bg };
-        draw_text(dc, &label, p(br.0) + p(8), p(br.1) + p(4), fg, 11, 700, sc, &fonts);
+        draw_text(dc, &label, p(br.0) + p(8), p(br.1) + p(4), fg, 11, 700, sc);
     }
     // status line
     let n = match &ss(|s| s.list.clone()) { Some(Some(v)) => v.len(), Some(None) => 0, None => 0 };
@@ -322,15 +319,15 @@ unsafe fn paint(h: HWND) {
     let noconn = ss(|s| matches!(s.list, Some(None)));
     let busy = ss(|s| s.busy);
     let status = ss(|s| s.status.clone());
-    let msg = if busy { t!("Установка…", "Installing…", ja: "インストール中…", pt: "Instalando…", zh: "安装中…", tw: "安裝中…").to_string() }
+    let msg = if busy { t!("Установка…", "Installing…", ja: "インストール中…", pt: "Instalando…", zh: "安装中…", cs: "Instaluji…", es: "Instalando…", de: "Wird installiert…", fr: "Installation…", tr: "Yükleniyor…", tw: "安裝中…", ko: "설치 중…").to_string() }
              else if !status.is_empty() { status }
-             else if loading { t!("Загрузка…", "Loading…", ja: "読み込み中…", pt: "Carregando…", zh: "加载中…", tw: "載入中…").to_string() }
-             else if noconn { t!("Нет соединения", "No connection", ja: "接続なし", pt: "Sem conexão", zh: "无连接", tw: "無連線").to_string() }
-             else if n == 0 { t!("Пока нет одобренных проектов", "No approved projects yet", ja: "承認済みプロジェクトはまだありません", pt: "Ainda não há projetos aprovados", zh: "暂无已批准的项目", tw: "尚無已核准的專案").to_string() }
-             else { format!("{n} approved projects") };
-    draw_text(dc, &msg, p(SIDE), p(AH - FOOT_H - 24), dim, 11, 400, sc, &fonts);
+             else if loading { t!("Загрузка…", "Loading…", ja: "読み込み中…", pt: "Carregando…", zh: "加载中…", cs: "Načítání…", es: "Cargando…", de: "Wird geladen…", fr: "Chargement…", tr: "Yükleniyor…", tw: "載入中…", ko: "불러오는 중…").to_string() }
+             else if noconn { t!("Нет соединения", "No connection", ja: "接続なし", pt: "Sem conexão", zh: "无连接", cs: "Žádné připojení", es: "Sin conexión", de: "Keine Verbindung", fr: "Aucune connexion", tr: "Bağlantı yok", tw: "無連線", ko: "연결 없음").to_string() }
+             else if n == 0 { t!("Пока нет одобренных проектов", "No approved projects yet", ja: "承認済みプロジェクトはまだありません", pt: "Ainda não há projetos aprovados", zh: "暂无已批准的项目", cs: "Zatím žádné schválené projekty", es: "Aún no hay proyectos aprobados", de: "Noch keine freigegebenen Projekte", fr: "Aucun projet approuvé pour l’instant", tr: "Henüz onaylanmış proje yok", tw: "尚無已核准的專案", ko: "아직 승인된 프로젝트가 없습니다").to_string() }
+             else { tf!("Одобренных проектов: {n}", "{n} approved projects", ja: "承認済みプロジェクト {n} 件", pt: "{n} projetos aprovados", zh: "{n} 个已批准的项目", cs: "Schválené projekty: {n}", es: "{n} proyectos aprobados", de: "{n} freigegebene Projekte", fr: "{n} projets approuvés", tr: "{n} onaylanmış proje", tw: "{n} 個已核准的專案", ko: "승인된 프로젝트 {n}개") };
+    draw_text(dc, &msg, p(SIDE), p(AH - FOOT_H - 24), dim, 11, 400, sc);
     // footer report link
-    draw_text(dc, "Report an issue", p(SIDE), p(AH - FOOT_H + 12), acc, 11, 600, sc, &fonts);
+    draw_text(dc, t!("Сообщить о проблеме", "Report an issue", ja: "問題を報告", pt: "Reportar um problema", zh: "报告问题", cs: "Nahlásit problém", es: "Informar de un problema", de: "Problem melden", fr: "Signaler un problème", tr: "Sorun bildir", tw: "回報問題", ko: "문제 신고"), p(SIDE), p(AH - FOOT_H + 12), acc, 11, 600, sc);
     BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(bmp);
@@ -338,16 +335,19 @@ unsafe fn paint(h: HWND) {
     EndPaint(h, &ps);
 }
 
-fn draw_text(dc: HDC, s: &str, x: i32, y: i32, fg: Rgb, size: i32, weight: i32, sc: f32, _fonts: &[isize]) {
+fn draw_text(dc: HDC, s: &str, x: i32, y: i32, fg: Rgb, size: i32, weight: i32, sc: f32) {
     unsafe {
-        let f = CreateFontW(-((size as f32 * sc).round() as i32), 0,0,0, weight,0,0,0, DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0, wide(winrust_common::style::sans_face()).as_ptr());
-        let of = SelectObject(dc, f);
+        let f = ss(|st| {
+            *st.fonts.entry((size, weight)).or_insert_with(|| {
+                CreateFontW(-((size as f32 * sc).round() as i32), 0,0,0, weight,0,0,0, DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0, wide(winrust_common::style::sans_face()).as_ptr()) as isize
+            })
+        });
+        let of = SelectObject(dc, f as *mut _);
         SetTextColor(dc, rgb(fg));
         SetBkMode(dc, 1);
         let mut r = RECT { left: x, top: y, right: x + 600, bottom: y + 40 };
         DrawTextW(dc, wide(s).as_ptr(), -1, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
         SelectObject(dc, of);
-        DeleteObject(f);
     }
 }
 

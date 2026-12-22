@@ -420,6 +420,14 @@ fn shell_execute(target: &str) -> bool {
     shell_execute_args(target, "")
 }
 
+/// Open a URL (or any shell target) with the shell's default handler, without cmd.exe parsing it.
+/// Only `http`/`https` and `mailto` targets are accepted.
+pub fn url(target: &str) -> bool {
+    let t = target.trim();
+    let ok = ["https://", "http://", "mailto:"].iter().any(|p| t.len() > p.len() && t[..p.len()].eq_ignore_ascii_case(p));
+    ok && shell_execute(t)
+}
+
 /// `ShellExecuteW("open", file, args)`: true when the shell started it.
 fn shell_execute_args(file: &str, args: &str) -> bool {
     use std::ptr::{null, null_mut};

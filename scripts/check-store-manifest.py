@@ -17,6 +17,7 @@ def parse(text):
         if value.startswith("[") and value.endswith("]"):
             inner = value[1:-1].strip()
             items = []
+            parsed = []
             if inner:
                 # simple split on commas inside quotes
                 cur = ""
