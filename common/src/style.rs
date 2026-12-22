@@ -634,7 +634,7 @@ pub const PALS: [Pal; 12] = [
     // macos: dark vibrancy. Window graphite, separator grey, the system blue, label white and secondary label grey
     Pal { bg: rgb(30, 30, 32), line: rgb(62, 62, 66), hover: rgb(50, 50, 54), active: rgb(64, 64, 68), accent: rgb(10, 132, 255), text: rgb(242, 242, 247), dim: rgb(152, 152, 158) },
     // graphite: flat near-black surfaces, hairline grey borders and a near-white accent
-    Pal { bg: rgb(13, 14, 16), line: rgb(38, 40, 43), hover: rgb(27, 29, 32), active: rgb(39, 41, 45), accent: rgb(244, 245, 246), text: rgb(232, 233, 234), dim: rgb(146, 153, 161) },
+    Pal { bg: rgb(22, 22, 22), line: rgb(38, 40, 43), hover: rgb(27, 29, 32), active: rgb(39, 41, 45), accent: rgb(244, 245, 246), text: rgb(232, 233, 234), dim: rgb(146, 153, 161) },
 ];
 
 /// Status colours shared by every style (Apple's dark-mode system green, yellow, red).
