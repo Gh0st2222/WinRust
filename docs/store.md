@@ -51,7 +51,8 @@ Mark a task with `[x]` only after its code is written, checked and merged.
 
 ## Phase 5 - Store UI for programs
 
-- [ ] New store window (reuse mod store style: chrome, cards, search, tabs).
+- [x] New store window (reuse mod store style: chrome, cards, search, tabs) — apps_win, empty state + index count.
+- [x] Report button wired to a pre-filled issue (issue tool + mod store footer).
 - [ ] Project card: icon, name, author, short description, category, Reviewed badge, Install/Remove.
 - [ ] Detail view: screenshots, video, full description, permissions, Report button.
 - [ ] Install per user, outside the elevated installer.
@@ -64,6 +65,7 @@ Mark a task with `[x]` only after its code is written, checked and merged.
 
 ## Phase 6 - Themes and wallpapers first
 
+- [x] Wallpaper apply helper (winrust_common::wallpaper::set).
 - [ ] Theme category in the store.
 - [ ] Wallpaper category in the store.
 - [ ] Apply a theme pack.
@@ -78,7 +80,7 @@ Mark a task with `[x]` only after its code is written, checked and merged.
 ## Phase 8 - Polish
 
 - [ ] Likes and comments via GitHub Discussions links.
-- [ ] "Try it" 10-minute run then remove.
+- [x] "Try it" 10-minute run then remove (already in installer).
 - [ ] Remote deny list refresh.
 - [ ] Documentation update in README.
 
