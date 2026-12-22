@@ -928,6 +928,7 @@ pub fn glass_cfg() -> GlassCfg {
 pub fn save_glass(cfg: &GlassCfg) -> io::Result<()> {
     write_file("glass.txt", &glass_text(cfg))?;
     GLASS.store(*cfg);
+    broadcast(); // the sliders restyle every window live, not just the dock
     Ok(())
 }
 
@@ -1484,8 +1485,8 @@ pub unsafe fn set_glass(hwnd: windows_sys::Win32::Foundation::HWND, tint: u32, a
     unsafe { f(hwnd, &mut d) };
 }
 
-/// The frame of every window: immersive dark caption, corner preference, border and caption colours, all from the current
-/// style (Windows 11 only; older Windows ignores the calls and keeps its own frame). Apps that paint their chrome on a
+/// The frame of every window: immersive dark caption, corner preference, border and caption colours, and the Oxid style's
+/// frosted glass behind the surface, all from the current style (older Windows ignores the calls and keeps its own frame;
 /// surface colour pass it as 'caption'; 'border' overrides the style's border colour the same way.
 ///
 /// # Safety
@@ -1495,10 +1496,34 @@ pub unsafe fn apply_frame(hwnd: windows_sys::Win32::Foundation::HWND, caption: O
     let p = pal();
     let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
     set(20, !s.light() as u32); // immersive dark mode, except on the light styles
-    let round = set(33, if s.square() { 1 } else if s.flat() { 3 } else { 2 }); // corners: square / small round / round
+    // corners: square / small round / round; the Oxid dock's roundness setting leads (0 = square everywhere)
+    let round = set(33, if s.square() {
+        1
+    } else if s.flat() {
+        3
+    } else if s == Style::Mac {
+        match glass_cfg().round {
+            0 => 1,
+            r if r < 50 => 3,
+            _ => 2,
+        }
+    } else {
+        2
+    });
     set(34, border.unwrap_or(p.line)); // the border; a hairline on the flat styles
     set(35, caption.unwrap_or(p.bg)); // the caption
     set(36, p.text); // the caption text
+    if s.glass() {
+        // the Oxid style puts its frosted glass behind every window, tinted with the surface colour; the
+        // liquid setting takes it off again
+        unsafe {
+            if glass_cfg().liquid {
+                set_glass(hwnd, p.bg, Some((glass_cfg().tint as u32 * 255 / 100).min(255) as u8));
+            } else {
+                set_glass(hwnd, 0, None);
+            }
+        }
+    }
     round == 0 // false on older Windows, where the app draws its own border instead
 }
 /// The icon font: Segoe Fluent Icons (Windows 11, same code points) or Segoe MDL2 Assets.
