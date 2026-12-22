@@ -185,7 +185,7 @@ pub struct App {
     pub icon_big: nwg::Icon,
     pub data: RefCell<Data>,
     pub ui: RefCell<Ui>,
-    pub fonts: Fonts,
+    pub fonts: RefCell<Fonts>,
     pub scale: f64,
     pub edit_brush: Cell<isize>,
     pub search_rect: Cell<R>,
@@ -364,6 +364,10 @@ impl App {
             unsafe { InvalidateRect(hwnd, null(), 0) };
             return;
         };
+        let Ok(fonts) = self.fonts.try_borrow() else {
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return;
+        };
         unsafe {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -374,7 +378,7 @@ impl App {
                 let mem = winapi::um::wingdi::CreateCompatibleDC(hdc);
                 let bmp = winapi::um::wingdi::CreateCompatibleBitmap(hdc, w, h);
                 let old = winapi::um::wingdi::SelectObject(mem, bmp as *mut _);
-                let g = G { dc: mem, s: self.scale, th: ui.th, fonts: &self.fonts };
+                let g = G { dc: mem, s: self.scale, th: ui.th, fonts: &fonts };
                 let lay = self.compute_layout(&g, &ui, &d, w, h);
                 // прокрутка не должна выходить за содержимое
                 let area_h = self.scroll_area_h(&ui, &lay);
@@ -1161,8 +1165,9 @@ impl App {
         let Some((id, r)) = id else { return };
         match id {
             SettingId::Theme => {
-                let ctl_l = r.r - (200.0 * self.scale) as i32;
-                let seg = ((x - ctl_l) / (((200.0 * self.scale) as i32 - (16.0 * self.scale) as i32) / 3).max(1)).clamp(0, 2);
+                let ctl_l = r.r - (THEME_CTL_W * self.scale) as i32;
+                let step = (((THEME_CTL_W - 16.0) * self.scale) as i32 / THEME_CHOICES as i32).max(1);
+                let seg = ((x - ctl_l) / step).clamp(0, THEME_CHOICES as i32 - 1);
                 self.do_act(Act::SetTheme(seg as u8));
             }
             SettingId::Tray => self.do_act(Act::ToggleTray),
@@ -1236,7 +1241,7 @@ impl App {
             MI::Item(t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务", es: "Ejecutar nueva tarea", de: "Neuen Task ausführen", fr: "Exécuter une nouvelle tâche", tr: "Yeni görev çalıştır", tw: "執行新工作", uk: "Запустити нове завдання"), Act::RunTask),
             MI::Item(t!("Экспорт в CSV", "Export to CSV", ja: "CSV にエクスポート", pt: "Exportar para CSV", zh: "导出为 CSV", es: "Exportar a CSV", de: "Als CSV exportieren", fr: "Exporter au format CSV", tr: "CSV'ye aktar", tw: "匯出為 CSV", uk: "Експорт у CSV"), Act::Export),
             MI::Sep,
-            MI::Sub(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마", uk: "Тема"), vec![MI::Check(t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色", es: "Claro", de: "Hell", fr: "Clair", tr: "Açık", tw: "淺色", uk: "Світла"), Act::SetTheme(0), d.cfg.theme == 0), MI::Check(t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色", es: "Oscuro", de: "Dunkel", fr: "Sombre", tr: "Koyu", tw: "深色", uk: "Темна"), Act::SetTheme(1), d.cfg.theme == 1), MI::Check(t!("Системная", "System", ja: "システム", pt: "Sistema", zh: "系统", es: "Sistema", fr: "Système", tr: "Sistem", tw: "系統", uk: "Системна"), Act::SetTheme(2), d.cfg.theme == 2)]),
+            MI::Sub(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마", uk: "Тема"), vec![MI::Check(t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色", es: "Claro", de: "Hell", fr: "Clair", tr: "Açık", tw: "淺色", uk: "Світла"), Act::SetTheme(0), d.cfg.theme == 0), MI::Check(t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色", es: "Oscuro", de: "Dunkel", fr: "Sombre", tr: "Koyu", tw: "深色", uk: "Темна"), Act::SetTheme(1), d.cfg.theme == 1), MI::Check(t!("Системная", "System", ja: "システム", pt: "Sistema", zh: "系统", es: "Sistema", fr: "Système", tr: "Sistem", tw: "系統", uk: "Системна"), Act::SetTheme(2), d.cfg.theme == 2), MI::Check(t!("WinRust", "WinRust"), Act::SetTheme(3), d.cfg.theme == 3)]),
             MI::Item(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", uk: "Параметри"), Act::Go(Page::Settings)),
         ]
         .into_iter()
@@ -1692,6 +1697,14 @@ impl App {
     }
 
     // ================= окно, тема, настройки =================
+    /// Follow a WinRust style switch only while this window is in WinRust mode.
+    pub fn refresh_winrust_theme(&self) {
+        let follow = self.data.try_borrow().map(|d| d.cfg.theme >= 3).unwrap_or(false);
+        if follow {
+            self.apply_theme();
+        }
+    }
+
     pub fn refresh_system_theme(&self) {
         // Setting changes can arrive synchronously during another UI operation.
         let (Ok(data), Ok(ui)) = (self.data.try_borrow(), self.ui.try_borrow_mut()) else { return };
@@ -1704,15 +1717,26 @@ impl App {
     }
 
     pub fn apply_theme(&self) {
-        let dark = {
+        let (mode, th) = {
             let d = self.data.borrow();
-            match d.cfg.theme {
-                0 => false,
-                1 => true,
-                _ => sys::system_dark(),
-            }
+            (
+                d.cfg.theme,
+                match d.cfg.theme {
+                    0 => theme(false),
+                    1 => theme(true),
+                    2 => theme(sys::system_dark()),
+                    _ => winrust_theme(),
+                },
+            )
         };
-        let th = theme(dark);
+        let dark = th.dark;
+        let face = if mode >= 3 { winrust_common::style::ui_face() } else { winrust_common::style::sans_face() };
+        let fonts = Fonts::new(self.scale, face);
+        let input_font = fonts.get(Font::Search) as usize;
+        for h in [self.search.handle.hwnd(), self.run_input.handle.hwnd()].into_iter().flatten() {
+            unsafe { SendMessageW(h, WM_SETFONT, input_font, 1) };
+        }
+        *self.fonts.borrow_mut() = fonts;
         self.ui.borrow_mut().th = th;
         if let Some(h) = self.win.handle.hwnd() {
             sys::set_titlebar(h, th);
@@ -1962,7 +1986,7 @@ mod tests {
         for dark in [true, false] {
             assert!(super::follows_changed_theme(2, dark, || !dark));
             assert!(!super::follows_changed_theme(2, dark, || dark));
-            for manual in [0, 1] {
+            for manual in [0, 1, 3] {
                 assert!(!super::follows_changed_theme(manual, dark, || unreachable!()));
             }
         }

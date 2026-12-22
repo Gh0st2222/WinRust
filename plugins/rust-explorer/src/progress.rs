@@ -256,7 +256,7 @@ unsafe fn draw_button(dc: HDC, r: RECT, label: &str, primary: bool, hot: bool) {
     ui::fill(dc, r, bg, ui::sc(16));
     let f = ui::font(14, 400, ui::ui_face()) as HFONT;
     let old = SelectObject(dc, f);
-    let fg = if primary { winrust_common::style::rgb(255, 255, 255) } else { p.text };
+    let fg = if primary { winrust_common::style::on_accent() } else { p.text };
     ui::text(dc, label, r, fg, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
     SelectObject(dc, old);
     DeleteObject(f as _);

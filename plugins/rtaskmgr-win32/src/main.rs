@@ -258,7 +258,8 @@ fn main() {
         icon_big,
         data: RefCell::new(Data::new(cfg.clone())),
         ui: RefCell::new(ui),
-        fonts: Fonts::new(scale),
+        // apply_theme right below swaps in the WinRust style's font when that mode is active.
+        fonts: RefCell::new(Fonts::new(scale, winrust_common::style::sans_face())),
         scale,
         edit_brush: Cell::new(0),
         search_rect: Cell::new(R::new(0, 0, 0, 0)),
@@ -284,6 +285,7 @@ fn main() {
 
     // второй запуск присылает это сообщение: показать окно вместо второго диспетчера задач
     let activate_msg = single::activate_message();
+    let style_msg = winrust_common::style::msg();
 
     let a = app.clone();
     let _raw = nwg::bind_raw_event_handler(&app.win.handle, 0x10000, move |hwnd, msg, w, l| -> Option<isize> {
@@ -291,6 +293,11 @@ fn main() {
             WM_PAINT => {
                 a.paint(hwnd);
                 Some(0)
+            }
+            m if m == style_msg => {
+                winrust_common::style::reload();
+                a.refresh_winrust_theme();
+                None
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 a.refresh_system_theme();

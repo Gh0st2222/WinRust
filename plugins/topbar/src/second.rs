@@ -573,7 +573,7 @@ unsafe fn slots(width: i32, list: &[usize], side: i32) -> Vec<(i32, i32)> {
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;
     let labeled: Vec<bool> = BTNS.with_borrow(|btns| {
         list.iter()
-            .map(|&i| i > 0 && btns.get(i).is_some_and(|b| !(own && b.mon == 0) && !b.wins.is_empty()))
+            .map(|&i| i > 0 && btns.get(i).is_some_and(|b| !(b.wins.is_empty() || own && b.mon == 0)))
             .collect()
     });
     let labeled_n = labeled.iter().filter(|&&on| on).count() as i32;
@@ -1167,7 +1167,7 @@ mod tests {
                         None => f[i].pin.is_some() && !f[i].running,
                         Some(_) => f[i].mon == 0,
                     };
-                    let want: Vec<usize> = before(&f, own).into_iter().filter(|&i| !(no_start && i == 0) && !(no_pins && i > 0 && idle(i))).collect();
+                    let want: Vec<usize> = before(&f, own).into_iter().filter(|&i| !(no_start && i == 0 || no_pins && i > 0 && idle(i))).collect();
                     assert_eq!(list, want, "{at}");
                     // every running button of this bar stays
                     for (i, b) in f.iter().enumerate().skip(1) {

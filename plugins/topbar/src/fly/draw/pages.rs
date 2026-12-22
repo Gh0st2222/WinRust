@@ -338,7 +338,7 @@ pub(super) unsafe fn paint_bt(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: H
     let kr = swh / 2 - sc(2);
     let kx = sw.left + swh / 2 + ((sw.right - sw.left - swh) as f32 * ts) as i32;
     let ky = (sw.top + sw.bottom) / 2;
-    fill(dc, RECT { left: kx - kr, top: ky - kr, right: kx + kr, bottom: ky + kr }, rgb(255, 255, 255), 2 * kr);
+    fill(dc, RECT { left: kx - kr, top: ky - kr, right: kx + kr, bottom: ky + kr }, if on { on_accent() } else { rgb(255, 255, 255) }, 2 * kr);
 
     let rs = rects(k);
     let (rows, label, _) = bt_rows();
@@ -482,7 +482,7 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
                 text(dc, "\u{E72C}", b, pal().text, DT_CENTER);
             }
         }
-        // switch: the track fades to the accent, a white knob glides across
+        // switch: the track fades to the accent, a contrasting knob glides across
         let sw = r(w - 58, 18, w - 16, 42);
         let ts = ease(hv(1_500_000, on));
         let swh = sw.bottom - sw.top;
@@ -490,7 +490,7 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
         let kr = swh / 2 - sc(2);
         let kx = sw.left + swh / 2 + ((sw.right - sw.left - swh) as f32 * ts) as i32;
         let ky = (sw.top + sw.bottom) / 2;
-        fill(dc, RECT { left: kx - kr, top: ky - kr, right: kx + kr, bottom: ky + kr }, rgb(255, 255, 255), 2 * kr);
+        fill(dc, RECT { left: kx - kr, top: ky - kr, right: kx + kr, bottom: ky + kr }, if on { on_accent() } else { rgb(255, 255, 255) }, 2 * kr);
         let rs = rects(k);
         let pass = PASS.with_borrow(|p| p.clone());
         if let Some((i, p)) = pass {

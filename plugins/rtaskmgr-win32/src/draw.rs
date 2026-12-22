@@ -11,6 +11,9 @@ pub const BAND_H: f64 = 52.0;
 pub const COL_MIN: f64 = 48.0;
 /// Максимальная ширина: дальше колонка просто уводит остальные за правый край.
 pub const COL_MAX: f64 = 900.0;
+/// Width of the theme selector and how many choices it has (Light, Dark, System, WinRust).
+pub const THEME_CTL_W: f64 = 288.0;
+pub const THEME_CHOICES: usize = 4;
 
 pub fn series_color(i: usize, dark: bool) -> Rgb {
     let c = [Rgb(10, 132, 255), Rgb(94, 92, 230), Rgb(48, 209, 88), Rgb(255, 159, 10), Rgb(191, 90, 242)][i.min(4)]; // Apple system blue, indigo, green, orange, purple
@@ -285,28 +288,28 @@ impl App {
         for (r, id) in &lay.setting_cards {
             g.round(*r, g.px(6.0), Some(th.panel), Some(th.border));
             let (title, desc) = setting_text(*id);
-            g.text(R::new(r.l + g.px(16.0), r.t + g.px(8.0), r.r - g.px(220.0), r.t + g.px(30.0)), title, Font::Semibold, th.text);
-            g.text(R::new(r.l + g.px(16.0), r.t + g.px(30.0), r.r - g.px(220.0), r.b - g.px(6.0)), &desc, Font::Small, th.dim);
-            let ctl = R::new(r.r - g.px(200.0), r.t, r.r - g.px(16.0), r.b);
+            g.text(R::new(r.l + g.px(16.0), r.t + g.px(8.0), r.r - g.px(THEME_CTL_W + 20.0), r.t + g.px(30.0)), title, Font::Semibold, th.text);
+            g.text(R::new(r.l + g.px(16.0), r.t + g.px(30.0), r.r - g.px(THEME_CTL_W + 20.0), r.b - g.px(6.0)), &desc, Font::Small, th.dim);
+            let ctl = R::new(r.r - g.px(THEME_CTL_W), r.t, r.r - g.px(16.0), r.b);
             match id {
                 SettingId::Theme => {
-                    let seg = [t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色", es: "Claro", de: "Hell", fr: "Clair", tr: "Açık", tw: "淺色", uk: "Світла"), t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色", es: "Oscuro", de: "Dunkel", fr: "Sombre", tr: "Koyu", tw: "深色", uk: "Темна"), t!("Системная", "System", ja: "システム", pt: "Sistema", zh: "系统", es: "Sistema", fr: "Système", tr: "Sistem", tw: "系統", uk: "Системна")];
-                    let sw = ctl.w() / 3;
+                    let seg = [t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色", es: "Claro", de: "Hell", fr: "Clair", tr: "Açık", tw: "淺色", uk: "Світла"), t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色", es: "Oscuro", de: "Dunkel", fr: "Sombre", tr: "Koyu", tw: "深色", uk: "Темна"), t!("Система", "System", ja: "システム", pt: "Sistema", zh: "系统", es: "Sistema", de: "System", fr: "Système", tr: "Sistem", tw: "系統", uk: "Система"), t!("WinRust", "WinRust")];
+                    let sw = ctl.w() / THEME_CHOICES as i32;
                     for (i, s) in seg.iter().enumerate() {
                         let sr = R::new(ctl.l + i as i32 * sw, r.t + g.px(14.0), ctl.l + (i as i32 + 1) * sw, r.b - g.px(14.0));
                         let on = d.cfg.theme as usize == i;
                         g.round(sr, g.px(4.0), Some(if on { th.accent } else { th.bg }), Some(th.border));
-                        g.text_center(sr, s, Font::Small, if on { if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) } } else { th.text });
+                        g.text_center(sr, s, Font::Small, if on { th.on_accent } else { th.text });
                     }
                 }
                 _ => {
                     let on = setting_on(*id, d);
-                    let enabled = !(*id == SettingId::Etw && !d.is_admin);
+                    let enabled = *id != SettingId::Etw || d.is_admin;
                     let t = R::new(ctl.r - g.px(44.0), r.t + r.h() / 2 - g.px(10.0), ctl.r, r.t + r.h() / 2 + g.px(10.0));
                     g.round(t, g.px(10.0), Some(if on { th.accent } else { th.bg }), Some(if on { th.accent } else { th.dim }));
                     let kn = g.px(7.0);
                     let cx = if on { t.r - g.px(11.0) } else { t.l + g.px(11.0) };
-                    g.round(R::new(cx - kn, t.t + g.px(10.0) - kn, cx + kn, t.t + g.px(10.0) + kn), kn, Some(if on { if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) } } else { th.dim }), None);
+                    g.round(R::new(cx - kn, t.t + g.px(10.0) - kn, cx + kn, t.t + g.px(10.0) + kn), kn, Some(if on { th.on_accent } else { th.dim }), None);
                     if !enabled {
                         g.text_right(R::new(ctl.l, r.t, t.l - g.px(10.0), r.b), t!("нужен администратор", "administrator needed", ja: "管理者権限が必要です", pt: "requer administrador", zh: "需要管理员权限", es: "se necesita administrador", de: "Administrator erforderlich", fr: "droits d’administrateur requis", tr: "yönetici izni gerekiyor", tw: "需要系統管理員權限", uk: "потрібен адміністратор"), Font::Small, th.dim);
                     }
@@ -489,7 +492,7 @@ impl App {
             let hov = ui.hit == hit;
             if primary {
                 g.round(r, g.px(5.0), Some(th.accent.lerp(if th.dark { Rgb(255, 255, 255) } else { Rgb(0, 0, 0) }, if hov { 0.18 } else { 0.0 })), None);
-                g.text_center(r, label, Font::Ui, if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) });
+                g.text_center(r, label, Font::Ui, th.on_accent);
             } else {
                 g.round(r, g.px(5.0), Some(if hov { th.hover } else { th.panel }), Some(th.border));
                 g.text_center(r, label, Font::Ui, th.text);
@@ -560,7 +563,7 @@ fn tray_desc(sc: winrust_common::shortcuts::Shortcut) -> String {
 
 pub fn setting_text(id: SettingId) -> (&'static str, String) {
     match id {
-        SettingId::Theme => (t!("Тема оформления", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", uk: "Тема оформлення"), t!("Светлая, тёмная или как в системе", "Light, dark or follow the system", ja: "ライト、ダーク、またはシステムに従う", pt: "Claro, escuro ou seguir o sistema", zh: "浅色、深色或跟随系统", es: "Claro, oscuro o según el sistema", de: "Hell, dunkel oder wie das System", fr: "Clair, sombre ou selon le système", tr: "Açık, koyu veya sistemi izle", tw: "淺色、深色或跟隨系統", uk: "Світла, темна або як у системі").into()),
+        SettingId::Theme => (t!("Тема оформления", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", uk: "Тема оформлення"), t!("Светлая, тёмная, система или стиль WinRust", "Light, dark, system or the WinRust style", ja: "ライト、ダーク、システム、または WinRust スタイル", pt: "Claro, escuro, sistema ou o estilo WinRust", zh: "浅色、深色、系统或 WinRust 样式", es: "Claro, oscuro, sistema o el estilo WinRust", de: "Hell, dunkel, System oder WinRust-Stil", fr: "Clair, sombre, système ou le style WinRust", tr: "Açık, koyu, sistem veya WinRust stili", tw: "淺色、深色、系統或 WinRust 樣式", uk: "Світла, темна, система або стиль WinRust").into()),
         SettingId::Tray => (t!("Закрытие окна сворачивает в трей", "Closing the window minimizes to tray", ja: "ウィンドウを閉じるとトレイに最小化", pt: "Fechar a janela minimiza para a bandeja", zh: "关闭窗口时最小化到托盘", es: "Cerrar la ventana la minimiza a la bandeja", de: "Beim Schließen des Fensters in den Infobereich minimieren", fr: "La fermeture de la fenêtre réduit l’application dans la zone de notification", tr: "Pencereyi kapatınca tepsiye küçült", tw: "關閉視窗時最小化至系統匣", uk: "Закриття вікна згортає його в трей"), tray_desc(winrust_common::shortcuts::get(winrust_common::shortcuts::Action::TaskmgrToggle))),
         SettingId::Autostart => (t!("Запускать при входе в Windows", "Start with Windows", ja: "Windows と同時に起動", pt: "Iniciar com o Windows", zh: "随 Windows 启动", es: "Iniciar con Windows", de: "Mit Windows starten", fr: "Démarrer avec Windows", tr: "Windows ile başlat", tw: "隨 Windows 啟動", uk: "Запускати під час входу в Windows"), t!("Сразу в трей, без окна", "Straight to the tray, no window", ja: "ウィンドウを表示せず、直接トレイへ", pt: "Direto na bandeja, sem janela", zh: "直接进托盘，不显示窗口", es: "Directo a la bandeja, sin ventana", de: "Direkt in den Infobereich, ohne Fenster", fr: "Directement dans la zone de notification, sans fenêtre", tr: "Doğrudan tepsiye, pencere açma", tw: "直接進入系統匣，不顯示視窗", uk: "Одразу в трей, без вікна").into()),
         SettingId::Etw => (t!("Сеть по процессам", "Per-process network", ja: "プロセスごとのネットワーク", pt: "Rede por processo", zh: "按进程统计网络", es: "Red por proceso", de: "Netzwerk pro Prozess", fr: "Réseau par processus", tr: "İşlem başına ağ", tw: "個別處理程序網路流量", uk: "Мережа за процесами"), t!("Колонка «Сеть» в процессах (ETW). Требуются права администратора", "'Network' column in Processes (ETW). Needs administrator rights", ja: "「プロセス」の「ネットワーク」列 (ETW)。管理者権限が必要です", pt: "Coluna 'Rede' em Processos (ETW). Exige direitos de administrador", zh: "进程中的「网络」列（ETW）。需要管理员权限", es: "Columna «Red» en Procesos (ETW). Necesita permisos de administrador", de: "Spalte „Netzwerk“ in den Prozessen (ETW). Erfordert Administratorrechte", fr: "Colonne « Réseau » dans Processus (ETW). Nécessite les droits d’administrateur", tr: "İşlemler'deki 'Ağ' sütunu (ETW). Yönetici izni gerekiyor", tw: "處理程序中的「網路」欄（ETW）。需要系統管理員權限", uk: "Стовпець «Мережа» у процесах (ETW). Потрібні права адміністратора").into()),

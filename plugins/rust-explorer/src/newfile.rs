@@ -412,7 +412,7 @@ unsafe fn dlg_paint(hw: HWND) {
             winrust_common::style::mix(p.bg, p.text, 0.08)
         };
         ui::fill(dc, r, bg, ui::sc(16));
-        let fg = if primary { winrust_common::style::rgb(255, 255, 255) } else { p.text };
+        let fg = if primary { winrust_common::style::on_accent() } else { p.text };
         ui::text(dc, label, r, fg, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
     };
     let cancel_lbl = t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消", uk: "Скасувати");

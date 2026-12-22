@@ -3,7 +3,7 @@
 
 use super::*;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
-use winrust_common::style::Style;
+use winrust_common::style::{Style, on_accent};
 
 /// `a` -> `b` by `t` (0..1), per channel.
 pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -333,7 +333,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 shape(mem, RECT { left: l, top: tp, right: l + w, bottom: tp + h }, track, rd(h));
                 let k = h - p(4);
                 let kx = l + p(2) + ((w - k - p(4)) as f32 * at) as i32;
-                shape(mem, RECT { left: kx, top: tp + p(2), right: kx + k, bottom: tp + p(2) + k }, if on.is_none() { mix(t.fg, t.card, 0.5) } else { rgb(255, 255, 255) }, rd(k));
+                shape(mem, RECT { left: kx, top: tp + p(2), right: kx + k, bottom: tp + p(2) + k }, if on.is_none() { mix(t.fg, t.card, 0.5) } else if on == Some(true) { on_accent() } else { rgb(255, 255, 255) }, rd(k));
             };
             let list = is_list_layout();
             let show_home = a.home && !list;
@@ -651,9 +651,9 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                             let dragging = a.arr.as_ref().is_some_and(|d| d.idx == j);
                             shape(mem, mr, if j == sel { t.accent } else { t.off }, rd(6));
                             shape(mem, inset(mr, p(2)), if j == sel { mix(t.accent, t.bg, if dragging { 0.0 } else { 0.25 }) } else { mix(t.card, t.fg, 0.1) }, rd(5));
-                            text(mem, title, &(j + 1).to_string(), mr, if j == sel { rgb(255, 255, 255) } else { t.fg }, DT_CENTER);
+                            text(mem, title, &(j + 1).to_string(), mr, if j == sel { on_accent() } else { t.fg }, DT_CENTER);
                             if m.primary {
-                                shape(mem, RECT { left: x0 + (x1 - x0) / 2 - p(14), top: y1 - p(10), right: x0 + (x1 - x0) / 2 + p(14), bottom: y1 - p(6) }, if j == sel { rgb(255, 255, 255) } else { t.dim }, rd(4));
+                                shape(mem, RECT { left: x0 + (x1 - x0) / 2 - p(14), top: y1 - p(10), right: x0 + (x1 - x0) / 2 + p(14), bottom: y1 - p(6) }, if j == sel { on_accent() } else { t.dim }, rd(4));
                             }
                         }
                         RestoreDC(mem, sv);
@@ -684,7 +684,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             if a.pending > 0 {
                 shape(mem, r, t.accent, rad);
                 let msg = tf!("Оставить этот режим? Enter: оставить, Esc или {} с: вернуть", "Keep this mode? Enter keeps it, Esc or {} s goes back", ja: "このモードを維持しますか? Enter で維持、Esc または {} 秒後に元に戻ります", pt: "Manter este modo? Enter mantém, Esc ou {} s volta ao anterior", zh: "保留此模式？按 Enter 保留，按 Esc 或 {} s 后还原", es: "¿Mantener este modo? Enter lo mantiene; Esc o {} s lo revierten", de: "Diesen Modus beibehalten? Enter behält ihn, Esc oder {} s kehrt zurück", fr: "Conserver ce mode ? Entrée pour le garder, Échap ou {} s pour revenir en arrière", tr: "Bu mod kalsın mı? Enter ile onayla; Esc veya {} sn sonra geri döner", tw: "要保留此模式嗎？按 Enter 保留，按 Esc 或等待 {} 秒後還原", uk: "Залишити цей режим? Enter: залишити, Esc або {} с: повернути", a.pending);
-                text(mem, body, &msg, RECT { left: r.left + p(18), right: r.right - p(18), ..r }, rgb(255, 255, 255), DT_LEFT);
+                text(mem, body, &msg, RECT { left: r.left + p(18), right: r.right - p(18), ..r }, on_accent(), DT_LEFT);
             } else if let Some(pr) = &a.prompt {
                 shape(mem, r, t.sep, rad);
                 shape(mem, inset(r, 1), t.card, rad);

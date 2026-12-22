@@ -59,7 +59,7 @@
 
 ## Por que WinRust
 
-<p align="center"><b>185×</b> busca mais rápida · <b>46 MB</b> de shell · <b>9</b> estilos · <b>13</b> idiomas</p>
+<p align="center"><b>185×</b> busca mais rápida · <b>46 MB</b> de shell · <b>12</b> estilos · <b>13</b> idiomas</p>
 
 <table>
 <tr>
@@ -69,7 +69,7 @@
 </tr>
 <tr>
 <td width="33%" valign="top"><b>Reversível</b><br>Cada valor é salvo antes de ser alterado e restaurado na desinstalação. Um botão remove tudo.</td>
-<td width="33%" valign="top"><b>Do seu jeito</b><br>Nove estilos e visuais salvos, incluindo o dock Liquid Glass Oxid (BETA), qualquer cor, barra em qualquer borda, 13 idiomas.</td>
+<td width="33%" valign="top"><b>Do seu jeito</b><br>Doze estilos e visuais salvos, incluindo o dock Liquid Glass Oxid (BETA), qualquer cor, barra em qualquer borda, 13 idiomas.</td>
 <td width="33%" valign="top"><b>Juntos</b><br>Ajuda, ideias e configurações em inglês e russo no <a href="https://discord.gg/5H4r7kBsxP">Discord</a>.</td>
 </tr>
 </table>
@@ -163,7 +163,7 @@ Toda alteração é reversível: desinstalar devolve os valores que existiam ant
 
 ## Estilos
 
-A engrenagem na ponta esquerda da barra abre as **Configurações da barra**; um estilo escolhido na página **Tema** vale na hora para a barra, o gerenciador de arquivos (rust-explorer) e a janela de pesquisa (Alt+Espaço):
+A engrenagem na ponta esquerda da barra abre as **Configurações da barra**; um estilo escolhido na página **Tema** vale na hora para a barra, o gerenciador de arquivos (rust-explorer), a pesquisa, o rust-settings e o Gerenciador de Tarefas. O Gerenciador de Tarefas usa o estilo WinRust por padrão e também pode ser definido como Light, Dark ou System:
 
 | Estilo | Aparência |
 |---|---|
@@ -175,7 +175,10 @@ A engrenagem na ponta esquerda da barra abre as **Configurações da barra**; um
 | **Rubi** | Granada profunda com destaque rubi brilhante: um degradê suave de cima para baixo com um leve brilho, atrás da barra e de seus painéis |
 | **Windows 98** (BETA) | Cinza clássico com destaque azul-marinho, cantos retos, Tahoma. Por enquanto só cores, cantos e fonte: ainda sem bordas 3D |
 | **Windows 7** (BETA) | Azul vítreo no estilo Aero, texto branco |
+| **Windows 11 Light** | Superfícies claras neutras e destaque azul do Windows 11 |
+| **Windows 11 Dark** | Superfícies cinza-chumbo escuras e destaque escuro mais vivo do Windows 11 |
 | **Oxid** (BETA; por [@bloodyhill](https://github.com/bloodyhill)) | Dock e painéis Liquid Glass renderizados na GPU; o efeito de vidro pode ser desligado |
+| **Grafite** | Cinzas quase pretos e planos, bordas finas e destaque quase branco |
 
 <details>
 <summary><b>Visuais salvos, arquivos de tema e transparência das prévias</b></summary>

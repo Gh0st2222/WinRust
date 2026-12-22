@@ -62,7 +62,7 @@
 
 ## Why WinRust
 
-<p align="center"><b>185×</b> faster search · <b>46 MB</b> shell memory · <b>9</b> styles · <b>13</b> languages</p>
+<p align="center"><b>185×</b> faster search · <b>46 MB</b> shell memory · <b>12</b> styles · <b>13</b> languages</p>
 
 <table>
 <tr>
@@ -72,7 +72,7 @@
 </tr>
 <tr>
 <td width="33%" valign="top"><b>Reversible</b><br>Every value is saved before it changes and put back on uninstall. One button removes everything.</td>
-<td width="33%" valign="top"><b>Yours</b><br>Nine styles plus saved looks, including the Liquid Glass Oxid dock (BETA), any colour, the bar on any edge, 13 languages.</td>
+<td width="33%" valign="top"><b>Yours</b><br>Twelve styles plus saved looks, including the Liquid Glass Oxid dock (BETA), any colour, the bar on any edge, 13 languages.</td>
 <td width="33%" valign="top"><b>Together</b><br>Help, ideas and setups in English and Russian on <a href="https://discord.gg/5H4r7kBsxP">Discord</a>.</td>
 </tr>
 </table>
@@ -166,7 +166,7 @@ Every change is reversible: uninstall puts back the values that were there befor
 
 ## Styles
 
-The gear at the left end of the bar opens **Bar settings**; a style picked on its **Theme** page applies at once to the bar, the file manager (rust-explorer) and the search window (Alt+Space):
+The gear at the left end of the bar opens **Bar settings**; a style picked on its **Theme** page applies at once to the bar, the file manager (rust-explorer), search, rust-settings and Task Manager. Task Manager uses the WinRust style by default and can also be set to Light, Dark or System:
 
 | Style | Look |
 |---|---|
@@ -178,7 +178,10 @@ The gear at the left end of the bar opens **Bar settings**; a style picked on it
 | **Ruby** | Deep garnet with a bright ruby accent: a smooth top-to-bottom gradient with a soft gloss, behind the bar and its panels |
 | **Windows 98** (BETA) | Classic grey with a navy accent, square corners, Tahoma. Colours, corners and font only: no 3D bevels yet |
 | **Windows 7** (BETA) | Aero-like glass blue with white text |
+| **Windows 11 Light** | Neutral light surfaces with the Windows 11 blue accent |
+| **Windows 11 Dark** | Charcoal dark surfaces with the brighter Windows 11 dark accent |
 | **Oxid** (BETA; by [@bloodyhill](https://github.com/bloodyhill)) | Liquid Glass dock and panels rendered on the GPU; the glass can be turned off |
+| **Graphite** | Flat near-black greys, hairline borders and a near-white accent |
 
 <details>
 <summary><b>Saved looks, theme files, and preview transparency</b></summary>

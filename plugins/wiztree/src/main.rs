@@ -313,10 +313,24 @@ fn up(hwnd: HWND) {
     unsafe { InvalidateRect(hwnd, null(), 0) };
 }
 
+unsafe fn reload_font() {
+    unsafe {
+        let dpi = APP.with_borrow(|a| a.dpi);
+        let dpi = if dpi > 0 { dpi } else { GetDpiForSystem() as i32 };
+        let new = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::ui_face()).as_ptr());
+        let old = APP.with_borrow_mut(|a| {
+            a.dpi = dpi;
+            std::mem::replace(&mut a.font, new as isize)
+        });
+        if old != 0 { DeleteObject(old as _); }
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == winrust_common::style::msg() {
             winrust_common::style::reload(); // the style changed in the bar's menu
+            reload_font();
             title_bar(hwnd);
             winrust_common::icons::apply(hwnd, 1);
             InvalidateRect(hwnd, null(), 0);
@@ -324,9 +338,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         match msg {
             WM_CREATE => {
-                let dpi = GetDpiForSystem() as i32;
-                let f = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::sans_face()).as_ptr());
-                APP.with_borrow_mut(|a| (a.dpi, a.font) = (dpi, f as isize));
+                reload_font();
                 0
             }
             WM_PAINT => {
@@ -412,6 +424,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_DESTROY => {
+                let font = APP.with_borrow_mut(|a| std::mem::replace(&mut a.font, 0));
+                if font != 0 { DeleteObject(font as _); }
                 PostQuitMessage(0);
                 0
             }

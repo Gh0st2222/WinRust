@@ -84,6 +84,9 @@ fn c_sel() -> Rgb {
 fn c_accent() -> Rgb {
     cr(pal().accent)
 }
+fn c_on_accent() -> Rgb {
+    cr(winrust_common::style::on_accent())
+}
 fn c_text() -> Rgb {
     cr(pal().text)
 }

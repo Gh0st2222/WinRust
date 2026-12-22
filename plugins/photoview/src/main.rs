@@ -32,7 +32,11 @@ const WM_SCALED: u32 = WM_APP + 2; // lparam = Box<(u32, cache::ScaleKey, Vec<u8
 const TIMER_HQ: usize = 1;
 const HQ_DELAY_MS: u32 = 80;
 const FULL_SCALE_MAX_PIXELS: i64 = 4_000_000; // <= 16 MB caches full downscaled copy for instant panning
-const BG: [u8; 3] = [24, 22, 22]; // BGR of rgb(22, 22, 24), the shared graphite
+/// The empty canvas and transparent areas follow the active style, in BGR order.
+fn canvas_bg() -> [u8; 3] {
+    let c = winrust_common::style::pal().bg;
+    [c as u8, (c >> 8) as u8, (c >> 16) as u8]
+}
 
 static GEN: AtomicU32 = AtomicU32::new(0); // newest load; older decodes that finish late are dropped
 static SCALE_GEN: AtomicU32 = AtomicU32::new(0); // newest HQ scale; older results are dropped
@@ -91,7 +95,7 @@ fn load(hwnd: HWND) {
     let h = hwnd as isize;
     std::thread::spawn(move || {
         decode::com_init();
-        let r = decode::decode(&path.to_string_lossy(), BG).map_err(|e| e.message());
+        let r = decode::decode(&path.to_string_lossy(), canvas_bg()).map_err(|e| e.message());
         unsafe { PostMessageW(h as HWND, WM_IMG, 0, Box::into_raw(Box::new((g, r))) as isize) };
     });
     unsafe { InvalidateRect(hwnd, null(), 0) };
@@ -286,7 +290,8 @@ unsafe fn paint(hwnd: HWND) {
         let mem = CreateCompatibleDC(dc);
         let bmp = CreateCompatibleBitmap(dc, cw, ch);
         let old = SelectObject(mem, bmp);
-        let b = CreateSolidBrush(BG[2] as u32 | (BG[1] as u32) << 8 | (BG[0] as u32) << 16);
+        let bg = canvas_bg();
+        let b = CreateSolidBrush(bg[2] as u32 | (bg[1] as u32) << 8 | (bg[0] as u32) << 16);
         FillRect(mem, &rc, b);
         DeleteObject(b as _);
         let mut start_hq: Option<(Arc<decode::Img>, cache::ScaleKey)> = None;
@@ -336,7 +341,7 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 SelectObject(mem, a.font as _);
                 SetBkMode(mem, TRANSPARENT as _);
-                SetTextColor(mem, 0x93_8e_8e);
+                SetTextColor(mem, winrust_common::style::pal().dim);
                 let mut r = rc;
                 let t = wide(if a.files.is_empty() { winrust_common::t!("Откройте фото этой программой или перетащите его сюда", "Open a picture with this program, or drop one here", ja: "このプログラムで画像を開くか、ここにドロップしてください", pt: "Abra uma imagem com este programa ou solte uma aqui", zh: "用它打开一张图片，或把图片拖到这里", es: "Abre una imagen con este programa o suéltala aquí", de: "Öffnen Sie ein Bild mit diesem Programm oder ziehen Sie eines hierher", fr: "Ouvrez une image avec ce programme ou déposez-la ici", tr: "Bu programla bir resim aç veya buraya sürükle", tw: "使用此程式開啟圖片，或將圖片拖曳至此", uk: "Відкрийте фото цією програмою або перетягніть його сюди") } else { &a.note });
                 DrawTextW(mem, t.as_ptr(), -1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -372,10 +377,24 @@ fn delete_current(hwnd: HWND) {
     }
 }
 
+unsafe fn reload_font() {
+    unsafe {
+        let dpi = APP.with_borrow(|a| a.dpi);
+        let dpi = if dpi > 0 { dpi } else { GetDpiForSystem() as i32 };
+        let new = CreateFontW(-(18 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::ui_face()).as_ptr());
+        let old = APP.with_borrow_mut(|a| {
+            a.dpi = dpi;
+            std::mem::replace(&mut a.font, new as isize)
+        });
+        if old != 0 { DeleteObject(old as _); }
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == winrust_common::style::msg() {
             frame::refresh(hwnd);
+            reload_font();
             winrust_common::icons::apply(hwnd, 1);
             return 0;
         }
@@ -386,9 +405,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         };
         match msg {
             WM_CREATE => {
-                let dpi = GetDpiForSystem() as i32;
-                let f = CreateFontW(-(18 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::sans_face()).as_ptr());
-                APP.with_borrow_mut(|a| (a.dpi, a.font) = (dpi, f as isize));
+                reload_font();
                 DragAcceptFiles(hwnd, 1);
                 0
             }
@@ -569,6 +586,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_DESTROY => {
                 cancel_hq(hwnd);
+                let font = APP.with_borrow_mut(|a| std::mem::replace(&mut a.font, 0));
+                if font != 0 { DeleteObject(font as _); }
                 PostQuitMessage(0);
                 0
             }

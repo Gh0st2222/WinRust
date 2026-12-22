@@ -277,7 +277,7 @@ unsafe fn paint(h: HWND) {
     let p = |v: i32| (v as f32 * sc).round() as i32;
     let (bg, txt, dim, acc) = (c_bg(), c_text(), c_dim(), c_accent());
     fill(dc, 0, 0, rc.right, rc.bottom, bg);
-    fill(dc, 0, 0, rc.right, p(TITLE_H), HEAD);
+    fill(dc, 0, 0, rc.right, p(TITLE_H), bg);
     // title
     draw_text(dc, t!("Магазин приложений WinRust", "WinRust app store", ja: "WinRust アプリストア", pt: "Loja de apps da WinRust", zh: "WinRust 应用商店", cs: "Obchod s aplikacemi WinRust", es: "Tienda de apps de WinRust", de: "WinRust App-Store", fr: "Boutique d’applications WinRust", tr: "WinRust uygulama mağazası", tw: "WinRust 應用程式商店", ko: "WinRust 앱 스토어", uk: "Магазин застосунків WinRust"), p(24), p(12), txt, 14, 700, sc);
     // search box
@@ -310,7 +310,7 @@ unsafe fn paint(h: HWND) {
         let installed = store::is_installed(&e.name);
         let label = if installed { t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除", cs: "Odebrat", es: "Quitar", de: "Entfernen", fr: "Supprimer", tr: "Kaldır", tw: "移除", ko: "제거", uk: "Видалити").to_string() } else { t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装", cs: "Nainstalovat", es: "Instalar", de: "Installieren", fr: "Installer", tr: "Yükle", tw: "安裝", ko: "설치", uk: "Встановити").to_string() };
         let bb = CreateSolidBrush(rgb(if installed { (0x80,0x40,0x40) } else { acc })); let brr = RECT { left: p(br.0), top: p(br.1), right: p(br.2), bottom: p(br.3) }; FillRect(dc, &brr, bb); DeleteObject(bb);
-        let fg = if installed { txt } else { bg };
+        let fg = if installed { (255, 255, 255) } else { c_on_accent() };
         draw_text(dc, &label, p(br.0) + p(8), p(br.1) + p(4), fg, 11, 700, sc);
     }
     // status line
@@ -339,7 +339,7 @@ fn draw_text(dc: HDC, s: &str, x: i32, y: i32, fg: Rgb, size: i32, weight: i32, 
     unsafe {
         let f = ss(|st| {
             *st.fonts.entry((size, weight)).or_insert_with(|| {
-                CreateFontW(-((size as f32 * sc).round() as i32), 0,0,0, weight,0,0,0, DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0, wide(winrust_common::style::sans_face()).as_ptr()) as isize
+                CreateFontW(-((size as f32 * sc).round() as i32), 0,0,0, weight,0,0,0, DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0, wide(winrust_common::style::ui_face()).as_ptr()) as isize
             })
         });
         let of = SelectObject(dc, f as *mut _);
@@ -350,5 +350,3 @@ fn draw_text(dc: HDC, s: &str, x: i32, y: i32, fg: Rgb, size: i32, weight: i32, 
         SelectObject(dc, of);
     }
 }
-
-const HEAD: Rgb = (16, 16, 16);

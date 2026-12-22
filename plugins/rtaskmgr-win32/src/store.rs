@@ -56,7 +56,7 @@ pub struct Settings {
     pub size: (u32, u32),
     pub to_tray: bool,
     pub tray_asked: bool, // the first close asked "tray or quit?"; until then closing quits, like the stock one
-    pub theme: u8, // 0 светлая, 1 тёмная, 2 как в системе
+    pub theme: u8, // 0 светлая, 1 тёмная, 2 как в системе, 3 стиль WinRust
     pub etw: bool, // сеть по процессам (нужен администратор), по умолчанию включено
     pub gpu_temp_always: bool, // читать температуру GPU и вне страницы GPU (может будить видеокарту ноутбука)
     /// Страница «Производительность», ЦП: 0 — общая загрузка, 1 — логические процессоры, 2 — узлы NUMA.
@@ -73,7 +73,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: true, gpu_temp_always: false, cpu_graph: 0, kernel_times: false, summary: false, speed: 1, colw: HashMap::new(), rules: vec![] }
+        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 3, etw: true, gpu_temp_always: false, cpu_graph: 0, kernel_times: false, summary: false, speed: 1, colw: HashMap::new(), rules: vec![] }
     }
 }
 
@@ -121,7 +121,7 @@ pub fn parse(text: &str) -> Settings {
             "h" => s.size.1 = v.parse().unwrap_or(s.size.1),
             "to_tray" => s.to_tray = v == "1",
             "tray_asked" => s.tray_asked = v == "1",
-            "theme" => s.theme = v.parse().unwrap_or(2).min(2),
+            "theme" => s.theme = v.parse().unwrap_or(3).min(3),
             "netproc" => s.etw = v == "1",
             "gputemp" => s.gpu_temp_always = v == "1",
             "cpugraph" => s.cpu_graph = v.parse().unwrap_or(0).min(2),
@@ -270,7 +270,7 @@ mod tests {
         let mut s = Settings::default();
         s.view = 3;
         s.sort = 5;
-        s.theme = 1;
+        s.theme = 3;
         s.etw = false;
         s.gpu_temp_always = true;
         s.desc = false;
@@ -280,6 +280,14 @@ mod tests {
         s.colw.insert(0, vec![300.0, 120.0, 0.0]);
         s.colw.insert(3, vec![90.0]);
         assert_eq!(parse(&render(&s)), s);
+    }
+
+    #[test]
+    fn missing_or_bad_theme_uses_winrust_style() {
+        assert_eq!(Settings::default().theme, 3);
+        assert_eq!(parse("").theme, 3);
+        assert_eq!(parse("theme=1").theme, 1);
+        assert_eq!(parse("theme=9").theme, 3);
     }
 
     #[test]

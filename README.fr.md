@@ -59,7 +59,7 @@
 
 ## Pourquoi WinRust
 
-<p align="center"><b>185×</b> recherche plus rapide · <b>46 Mo</b> de shell · <b>9</b> styles · <b>13</b> langues</p>
+<p align="center"><b>185×</b> recherche plus rapide · <b>46 Mo</b> de shell · <b>12</b> styles · <b>13</b> langues</p>
 
 <table>
 <tr>
@@ -69,7 +69,7 @@
 </tr>
 <tr>
 <td width="33%" valign="top"><b>Réversible</b><br>Chaque valeur est sauvegardée avant modification et restaurée à la désinstallation. Un bouton suffit à tout supprimer.</td>
-<td width="33%" valign="top"><b>À votre goût</b><br>Neuf styles et des apparences enregistrées, dont le dock Liquid Glass Oxid (BETA), n’importe quelle couleur, la barre sur n’importe quel bord, 13 langues.</td>
+<td width="33%" valign="top"><b>À votre goût</b><br>Douze styles et des apparences enregistrées, dont le dock Liquid Glass Oxid (BETA), n’importe quelle couleur, la barre sur n’importe quel bord, 13 langues.</td>
 <td width="33%" valign="top"><b>Ensemble</b><br>Aide, idées et configurations en anglais et en russe sur <a href="https://discord.gg/5H4r7kBsxP">Discord</a>.</td>
 </tr>
 </table>
@@ -163,7 +163,7 @@ Chaque modification est réversible : la désinstallation restaure les valeurs a
 
 ## Styles
 
-L’engrenage à gauche de la barre ouvre **Bar settings** ; le style choisi dans la page **Theme** s’applique immédiatement à la barre, au gestionnaire de fichiers (rust-explorer) et à la fenêtre de recherche (Alt+Espace) :
+L’engrenage à gauche de la barre ouvre **Bar settings** ; le style choisi dans la page **Theme** s’applique immédiatement à la barre, au gestionnaire de fichiers (rust-explorer), à la recherche, à rust-settings et au Gestionnaire des tâches. Le Gestionnaire des tâches utilise le style WinRust par défaut et peut aussi être réglé sur Light, Dark ou System :
 
 | Style | Apparence |
 |---|---|
@@ -175,7 +175,10 @@ L’engrenage à gauche de la barre ouvre **Bar settings** ; le style choisi dan
 | **Rubis** | Grenat profond et accent rubis lumineux : dégradé vertical lisse avec léger brillant, derrière la barre et ses panneaux. |
 | **Windows 98** (BÊTA) | Gris classique, accent bleu marine, angles droits, Tahoma. Couleurs, angles et police seulement : pas encore de biseaux 3D. |
 | **Windows 7** (BÊTA) | Verre bleu façon Aero et texte blanc. |
+| **Windows 11 Light** | Surfaces claires neutres et accent bleu de Windows 11. |
+| **Windows 11 Dark** | Surfaces gris anthracite et accent sombre plus vif de Windows 11. |
 | **Oxid** (BÊTA ; par [@bloodyhill](https://github.com/bloodyhill)) | Dock et panneaux Liquid Glass rendus sur le GPU ; l’effet de verre peut être désactivé. |
+| **Graphite** | Gris presque noirs et plats, bordures fines et accent presque blanc. |
 
 <details>
 <summary><b>Apparences enregistrées, fichiers de thème et transparence des aperçus</b></summary>

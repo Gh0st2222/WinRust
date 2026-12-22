@@ -596,7 +596,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
         } else if inst {
             (if bhot { mix(card_bg, (0xE8, 0x11, 0x23), 0.35) } else { mix(card_bg, txt, 0.1) }, t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除", es: "Quitar", de: "Entfernen", fr: "Supprimer", tr: "Kaldır", tw: "移除", uk: "Видалити"), txt)
         } else {
-            (if bhot { mix(acc, txt, 0.18) } else { acc }, t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装", es: "Instalar", de: "Installieren", fr: "Installer", tr: "Yükle", tw: "安裝", ko: "설치", uk: "Установити"), bg)
+            (if bhot { mix(acc, txt, 0.18) } else { acc }, t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装", es: "Instalar", de: "Installieren", fr: "Installer", tr: "Yükle", tw: "安裝", ko: "설치", uk: "Установити"), c_on_accent())
         };
         rr(g, b, 17, fill_c);
         text(dc, fonts[F_ICON], (255, 255, 255), rect(tl), if script { "\u{E943}" } else { "\u{EA86}" }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
@@ -671,7 +671,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
         let r = (l, 130, l + TAB_W, 166);
         let on = tab == i;
         rr(g, r, 18, if on { acc } else if hover == Some(Hit::Tab(i)) { c_sel() } else { c_menu_bg() });
-        text(dc, fonts[F_BUTTON], if on { bg } else { txt }, rect(r), &format!("{}  {}", names[i as usize], counts[i as usize]), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        text(dc, fonts[F_BUTTON], if on { c_on_accent() } else { txt }, rect(r), &format!("{}  {}", names[i as usize], counts[i as usize]), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
 
     GdipDeleteGraphics(g);

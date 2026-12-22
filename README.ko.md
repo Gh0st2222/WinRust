@@ -59,7 +59,7 @@
 
 ## WinRust의 장점
 
-<p align="center"><b>185×</b> 빠른 검색 · <b>46 MB</b> 셸 메모리 · <b>9</b>가지 스타일 · <b>13</b>개 언어</p>
+<p align="center"><b>185×</b> 빠른 검색 · <b>46 MB</b> 셸 메모리 · <b>12</b>가지 스타일 · <b>13</b>개 언어</p>
 
 <table>
 <tr>
@@ -69,7 +69,7 @@
 </tr>
 <tr>
 <td width="33%" valign="top"><b>되돌릴 수 있음</b><br>변경 전에 기존 값을 저장하고 제거 시 복원합니다. 버튼 한 번으로 모두 제거됩니다.</td>
-<td width="33%" valign="top"><b>내 취향대로</b><br>Liquid Glass Oxid 도크(BETA)를 포함한 9가지 스타일과 저장한 외관, 자유로운 색상, 화면 가장자리 어디에나 두는 작업 표시줄, 13개 언어.</td>
+<td width="33%" valign="top"><b>내 취향대로</b><br>Liquid Glass Oxid 도크(BETA)를 포함한 12가지 스타일과 저장한 외관, 자유로운 색상, 화면 가장자리 어디에나 두는 작업 표시줄, 13개 언어.</td>
 <td width="33%" valign="top"><b>함께</b><br><a href="https://discord.gg/5H4r7kBsxP">Discord</a>에서 영어와 러시아어로 도움, 아이디어, 설정을 나눌 수 있습니다.</td>
 </tr>
 </table>
@@ -163,7 +163,7 @@ WinRust 바탕 화면의 빈 공간을 마우스 오른쪽 버튼으로 클릭�
 
 ## 스타일
 
-작업 표시줄 왼쪽의 톱니바퀴로 **Bar settings**를 엽니다. **Theme** 페이지에서 고른 스타일은 작업 표시줄, 파일 관리자(rust-explorer), 검색 창(Alt+Space)에 즉시 적용됩니다.
+작업 표시줄 왼쪽의 톱니바퀴로 **Bar settings**를 엽니다. **Theme** 페이지에서 고른 스타일은 작업 표시줄, 파일 관리자(rust-explorer), 검색, rust-settings, 작업 관리자에 즉시 적용됩니다. 작업 관리자는 기본적으로 WinRust 스타일을 사용하며 Light, Dark, System도 선택할 수 있습니다.
 
 | 스타일 | 모양 |
 |---|---|
@@ -175,7 +175,10 @@ WinRust 바탕 화면의 빈 공간을 마우스 오른쪽 버튼으로 클릭�
 | **Ruby** | 짙은 가넷색과 밝은 루비 강조색. 작업 표시줄과 패널 뒤에 부드러운 수직 그라데이션과 은은한 광택이 표시됩니다. |
 | **Windows 98 (베타)** | 고전적인 회색과 남색 강조색, 각진 모서리, Tahoma. 아직 3D 입체 효과는 없으며 색상, 모서리, 글꼴만 적용합니다. |
 | **Windows 7 (베타)** | 흰색 글자의 Aero풍 반투명 파란색 |
+| **Windows 11 Light** | 중립적인 밝은 표면과 Windows 11 파란색 강조색 |
+| **Windows 11 Dark** | 차콜색 어두운 표면과 Windows 11의 더 밝은 다크 강조색 |
 | **Oxid** (베타; [@bloodyhill](https://github.com/bloodyhill)) | GPU에서 렌더링되는 Liquid Glass 독 및 패널; 유리 효과는 끌 수 있습니다. |
+| **Graphite** | 평평한 거의 검정에 가까운 회색, 얇은 테두리, 거의 흰색 강조색 |
 
 <details>
 <summary><b>저장한 외관, 테마 파일, 미리 보기 투명도</b></summary>

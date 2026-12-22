@@ -10,6 +10,9 @@ impl Rgb {
     pub fn c(self) -> u32 {
         self.0 as u32 | (self.1 as u32) << 8 | (self.2 as u32) << 16
     }
+    pub fn from_colorref(c: u32) -> Rgb {
+        Rgb((c & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, ((c >> 16) & 0xFF) as u8)
+    }
     pub fn lerp(self, o: Rgb, t: f32) -> Rgb {
         let t = t.clamp(0.0, 1.0);
         let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
@@ -29,6 +32,8 @@ pub struct Theme {
     pub sel: Rgb,      // выбранная строка
     pub hover: Rgb,
     pub accent: Rgb,
+    pub on_accent: Rgb,
+    pub square: bool, // the style has square corners (Terminal, Windows 98)
     pub heat0: Rgb, // «тепловая» подсветка ячеек: от малого значения
     pub heat1: Rgb, // … до большого
     pub warn: Rgb,
@@ -48,6 +53,8 @@ pub fn theme(dark: bool) -> Theme {
             sel: Rgb(44, 44, 49),
             hover: Rgb(33, 33, 37),
             accent: Rgb(10, 132, 255),
+            on_accent: Rgb(0, 0, 0),
+            square: false,
             heat0: Rgb(16, 34, 60),
             heat1: Rgb(20, 98, 196),
             warn: Rgb(255, 214, 10),
@@ -65,11 +72,41 @@ pub fn theme(dark: bool) -> Theme {
             sel: Rgb(229, 229, 234),
             hover: Rgb(238, 238, 242),
             accent: Rgb(0, 113, 227),
+            on_accent: Rgb(255, 255, 255),
+            square: false,
             heat0: Rgb(232, 241, 253),
             heat1: Rgb(102, 166, 240),
             warn: Rgb(178, 110, 0),
             bad: Rgb(215, 0, 21),
         }
+    }
+}
+
+/// Task Manager palette taken from the active WinRust style, so its window matches the bar and Explorer.
+pub fn winrust_theme() -> Theme {
+    let s = winrust_common::style::style();
+    let p = winrust_common::style::pal();
+    let c = Rgb::from_colorref;
+    let (bg, text, accent) = (c(p.bg), c(p.text), c(p.accent));
+    let dark = !s.light();
+    Theme {
+        dark,
+        bg,
+        nav: bg.lerp(text, 0.025),
+        panel: bg.lerp(text, 0.06),
+        text,
+        dim: c(p.dim),
+        border: c(p.line),
+        sel: c(p.active),
+        hover: c(p.hover),
+        accent,
+        on_accent: c(winrust_common::style::on_accent()),
+        square: s.square(),
+        // Keep metric fills dark enough for the normal text colour; a near-white accent would otherwise wash it out.
+        heat0: bg.lerp(accent, 0.08),
+        heat1: bg.lerp(accent, if dark { 0.32 } else { 0.42 }),
+        warn: c(winrust_common::style::WARN),
+        bad: c(winrust_common::style::BAD),
     }
 }
 
@@ -112,10 +149,11 @@ pub enum Font {
     Huge,     // заголовок ресурса на странице «Производительность»
     Icons,    // значки (Segoe Fluent Icons)
     IconsSm,
+    Search,   // native search and run fields
 }
 
 pub struct Fonts {
-    f: [HFONT; 8],
+    f: [HFONT; 9],
 }
 
 fn mk(face: &str, px: i32, weight: i32) -> HFONT {
@@ -130,18 +168,20 @@ fn icon_face() -> &'static str {
 }
 
 impl Fonts {
-    pub fn new(s: f64) -> Fonts {
+    /// `face` is the text family: the WinRust style's own in WinRust mode, otherwise the task manager's Segoe UI.
+    pub fn new(s: f64, face: &str) -> Fonts {
         let p = |x: f64| (x * s).round() as i32;
         Fonts {
             f: [
-                mk(winrust_common::style::sans_face(), p(13.0), 400),
-                mk(winrust_common::style::sans_face(), p(12.0), 400),
-                mk(winrust_common::style::sans_face(), p(13.0), 600),
-                mk(winrust_common::style::sans_face(), p(22.0), 600),
-                mk(winrust_common::style::sans_face(), p(20.0), 400),
-                mk(winrust_common::style::sans_face(), p(30.0), 300),
+                mk(face, p(13.0), 400),
+                mk(face, p(12.0), 400),
+                mk(face, p(13.0), 600),
+                mk(face, p(22.0), 600),
+                mk(face, p(20.0), 400),
+                mk(face, p(30.0), 300),
                 mk(icon_face(), p(16.0), 400),
                 mk(icon_face(), p(13.0), 400),
+                mk(face, p(17.0), 400),
             ],
         }
     }
@@ -196,6 +236,7 @@ impl<'a> G<'a> {
     }
 
     pub fn round(&self, r: R, radius: i32, fill: Option<Rgb>, border: Option<Rgb>) {
+        let radius = if self.th.square { 0 } else { radius };
         unsafe {
             let brush: HBRUSH = match fill {
                 Some(c) => CreateSolidBrush(c.c()),
@@ -397,7 +438,7 @@ mod tests {
 
     #[test]
     fn with_clip_intersects_and_restores_outer_clip() {
-        let fonts = Fonts::new(1.0);
+        let fonts = Fonts::new(1.0, winrust_common::style::sans_face());
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             let bmp = CreateBitmap(200, 200, 1, 32, null_mut());

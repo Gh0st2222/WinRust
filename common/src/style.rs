@@ -23,9 +23,10 @@ pub enum Style {
     Win11Light,
     Win11Dark,
     Mac,      // Oxid: a Liquid Glass dock hugging its icons, glass menus, Inter type
+    Graphite, // flat near-black greys with a near-white accent
 }
 
-pub const ALL: [Style; 11] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark, Style::Mac];
+pub const ALL: [Style; 12] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark, Style::Mac, Style::Graphite];
 pub const OPACITIES: [u8; 6] = [100, 85, 70, 55, 40, 0];
 pub const ICON_SIZES: [u8; 6] = [50, 60, 70, 80, 90, 100];
 pub const SIDES: [Side; 4] = [Side::Bottom, Side::Top, Side::Left, Side::Right];
@@ -201,6 +202,7 @@ impl Style {
             Style::Win11Light => "win11-light",
             Style::Win11Dark => "win11-dark",
             Style::Mac => "oxid",
+            Style::Graphite => "graphite",
         }
     }
     /// The name the user sees.
@@ -217,6 +219,7 @@ impl Style {
             Style::Win11Light => crate::t!("Windows 11 (светлая)", "Windows 11 Light", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色", tw: "Windows 11 淺色", uk: "Windows 11 (світла)"),
             Style::Win11Dark => crate::t!("Windows 11 (тёмная)", "Windows 11 Dark", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色", tw: "Windows 11 深色", uk: "Windows 11 (темна)"),
             Style::Mac => "Oxid",
+            Style::Graphite => crate::t!("Графит", "Graphite", ja: "グラファイト", pt: "Grafite", zh: "石墨", es: "Grafito", de: "Graphit", fr: "Graphite", tr: "Grafit", tw: "石墨", ko: "그래파이트", uk: "Графіт"),
         }
     }
     /// Unknown or empty text (no file yet, a hand edit) is the normal style.
@@ -607,7 +610,7 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
-pub const PALS: [Pal; 11] = [
+pub const PALS: [Pal; 12] = [
     // normal: graphite with the Apple system blue
     Pal { bg: rgb(22, 22, 24), line: rgb(46, 46, 50), hover: rgb(36, 36, 40), active: rgb(44, 44, 49), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(142, 142, 147) },
     // terminal: green on black
@@ -630,6 +633,8 @@ pub const PALS: [Pal; 11] = [
     Pal { bg: rgb(32, 32, 32), line: rgb(59, 59, 59), hover: rgb(42, 42, 42), active: rgb(51, 51, 51), accent: rgb(96, 205, 255), text: rgb(255, 255, 255), dim: rgb(157, 157, 157) },
     // macos: dark vibrancy. Window graphite, separator grey, the system blue, label white and secondary label grey
     Pal { bg: rgb(30, 30, 32), line: rgb(62, 62, 66), hover: rgb(50, 50, 54), active: rgb(64, 64, 68), accent: rgb(10, 132, 255), text: rgb(242, 242, 247), dim: rgb(152, 152, 158) },
+    // graphite: flat near-black surfaces, hairline grey borders and a near-white accent
+    Pal { bg: rgb(13, 14, 16), line: rgb(38, 40, 43), hover: rgb(27, 29, 32), active: rgb(39, 41, 45), accent: rgb(244, 245, 246), text: rgb(232, 233, 234), dim: rgb(146, 153, 161) },
 ];
 
 /// Status colours shared by every style (Apple's dark-mode system green, yellow, red).
@@ -1147,9 +1152,41 @@ pub fn card() -> u32 {
     if style().light() { rgb(255, 255, 255) } else { mix(pal().bg, pal().text, 0.06) }
 }
 
+/// Perceived brightness of an opaque COLORREF: sRGB, relative luminance (WCAG).
+fn luminance(c: u32) -> f32 {
+    let channel = |v: u32| {
+        let x = v as f32 / 255.0;
+        if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(c & 255) + 0.7152 * channel(c >> 8 & 255) + 0.0722 * channel(c >> 16 & 255)
+}
+
+/// WCAG contrast ratio between two opaque COLORREFs, 1..21.
+fn contrast(a: u32, b: u32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// An ink that is readable on `accent`: `preferred` (the style's usual choice), else `alternate` (the style's text
+/// colour), else black or white. A custom accent can be lighter or darker than the style's own, so the usual choice
+/// is not always readable; 3:1 is the WCAG minimum for large text and parts of a control, and every built-in style's
+/// preferred ink already clears it.
+fn readable_ink(accent: u32, preferred: u32, alternate: u32) -> u32 {
+    if contrast(accent, preferred) >= 3.0 {
+        return preferred;
+    }
+    if contrast(accent, alternate) >= 3.0 {
+        return alternate;
+    }
+    if contrast(accent, rgb(255, 255, 255)) >= contrast(accent, rgb(0, 0, 0)) { rgb(255, 255, 255) } else { rgb(0, 0, 0) }
+}
+
 /// Text and glyphs drawn on an accent fill.
 pub fn on_accent() -> u32 {
-    if style().light() || matches!(style(), Style::Ruby | Style::Mac) { rgb(255, 255, 255) } else { pal().bg }
+    let s = style();
+    let p = pal();
+    let preferred = if s.light() || matches!(s, Style::Ruby | Style::Mac) { rgb(255, 255, 255) } else { p.bg };
+    readable_ink(p.accent, preferred, p.text)
 }
 
 /// `a` moved toward `b` by `t` (0..1), per channel.
@@ -1552,6 +1589,28 @@ mod tests {
         assert_eq!(PALS[9].bg, rgb(32, 32, 32));
         assert_eq!(PALS[8].accent, rgb(0, 103, 192));
         assert_eq!(PALS[9].accent, rgb(96, 205, 255));
+    }
+
+    #[test]
+    fn on_accent_keeps_every_built_in_style_s_ink() {
+        for (i, p) in PALS.iter().enumerate() {
+            let s = ALL[i];
+            let preferred = if s.light() || matches!(s, Style::Ruby | Style::Mac) { rgb(255, 255, 255) } else { p.bg };
+            assert_eq!(readable_ink(p.accent, preferred, p.text), preferred, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn on_accent_falls_back_for_custom_accents_that_are_too_bright_or_too_dark() {
+        // A light style with a white accent: white disappears, so use its dark text colour.
+        assert_eq!(readable_ink(rgb(255, 255, 255), rgb(255, 255, 255), rgb(26, 26, 26)), rgb(26, 26, 26));
+        // A dark style with a white accent: the usual dark ink still works.
+        assert_eq!(readable_ink(rgb(255, 255, 255), rgb(22, 22, 22), rgb(245, 245, 247)), rgb(22, 22, 22));
+        // A dark style with a near-black accent: use its light text colour.
+        assert_eq!(readable_ink(rgb(2, 2, 2), rgb(22, 22, 22), rgb(245, 245, 247)), rgb(245, 245, 247));
+        // Neither style ink clears 3:1: black or white, whichever contrasts more.
+        assert_eq!(readable_ink(rgb(20, 20, 20), rgb(20, 20, 20), rgb(30, 30, 30)), rgb(255, 255, 255));
+        assert_eq!(readable_ink(rgb(200, 200, 200), rgb(200, 200, 200), rgb(210, 210, 210)), rgb(0, 0, 0));
     }
 
     #[test]

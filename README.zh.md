@@ -59,7 +59,7 @@
 
 ## 为什么选择 WinRust
 
-<p align="center"><b>185×</b> 搜索提速 · <b>46 MB</b> 外壳内存 · <b>9</b> 种样式 · <b>13</b> 种语言</p>
+<p align="center"><b>185×</b> 搜索提速 · <b>46 MB</b> 外壳内存 · <b>12</b> 种样式 · <b>13</b> 种语言</p>
 
 <table>
 <tr>
@@ -69,7 +69,7 @@
 </tr>
 <tr>
 <td width="33%" valign="top"><b>可逆</b><br>每项改动前都会保存原值，卸载时自动还原。一个按钮即可全部移除。</td>
-<td width="33%" valign="top"><b>随心定制</b><br>9 种样式和已保存外观，包括 Liquid Glass 的 Oxid 停靠栏（BETA）、任意配色、栏可放在任意边缘、支持 13 种语言。</td>
+<td width="33%" valign="top"><b>随心定制</b><br>12 种样式和已保存外观，包括 Liquid Glass 的 Oxid 停靠栏（BETA）、任意配色、栏可放在任意边缘、支持 13 种语言。</td>
 <td width="33%" valign="top"><b>一起参与</b><br>在 <a href="https://discord.gg/5H4r7kBsxP">Discord</a> 上用英语或俄语获取帮助、分享点子和桌面配置。</td>
 </tr>
 </table>
@@ -163,7 +163,7 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 ## 样式
 
-栏左端的齿轮打开**任务栏设置**；在它的**主题**页选一个样式，会立刻应用到栏、文件管理器（rust-explorer）和搜索窗口（Alt+Space）：
+栏左端的齿轮打开**任务栏设置**；在它的**主题**页选一个样式，会立刻应用到栏、文件管理器（rust-explorer）、搜索、rust-settings 和任务管理器。任务管理器默认使用 WinRust 样式，也可以设为浅色、深色或跟随系统：
 
 | 样式 | 外观 |
 |---|---|
@@ -175,7 +175,10 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 | **红宝石** | 深石榴红配明亮的红宝石色点缀：平滑的上下渐变，带一层柔和光泽，出现在栏和面板背后 |
 | **Windows 98** (BETA) | 经典灰色配藏青色点缀，直角，Tahoma。目前仅包含颜色、圆角和字体，尚无 3D 斜面边框 |
 | **Windows 7** (BETA) | 类 Aero 毛玻璃蓝配白色文字 |
+| **Windows 11 Light** | 中性浅色表面配 Windows 11 蓝色点缀 |
+| **Windows 11 Dark** | 炭灰色深色表面配更亮的 Windows 11 深色点缀 |
 | **Oxid** (BETA; [@bloodyhill](https://github.com/bloodyhill)) | 在 GPU 上渲染的 Liquid Glass 停靠栏与面板；玻璃效果可关闭 |
+| **石墨** | 平坦的近黑灰色、细边框和近白色点缀 |
 
 <details>
 <summary><b>已保存外观、主题文件与预览透明度</b></summary>
