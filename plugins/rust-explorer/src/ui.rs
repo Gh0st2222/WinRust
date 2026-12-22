@@ -197,7 +197,7 @@ pub fn font(px: i32, weight: i32, face: &str) -> isize {
 
 /// The window frame in the style's colours: corners, border and caption come from the shared `apply_frame`.
 pub fn dark_title(h: HWND) {
-    unsafe { winrust_common::style::apply_frame(h, None, None) }
+    unsafe { winrust_common::style::apply_frame(h, None, None); }
 }
 
 /// Dark context menus / scrollbars for the whole process (uxtheme's unnamed exports 135 and 136). Missing = stays light.
