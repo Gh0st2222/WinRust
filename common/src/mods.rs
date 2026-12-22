@@ -65,6 +65,14 @@ pub fn combo(s: &str) -> Option<(u32, u32)> {
 pub const STORE: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/mods/";
 pub const HOWTO: &str = "https://github.com/HuhDept/WinRust/blob/main/mods/README.md";
 
+/// Where the app store reads its index: the repository's `store/` folder on main.
+pub const STORE_APPS: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/store/";
+
+/// The app store's index (approved projects), downloaded on demand.
+pub fn store_apps_catalog() -> Option<Vec<crate::store::IndexEntry>> {
+    fetch(&format!("{STORE_APPS}index.txt")).map(|t| crate::store::parse_index(&t))
+}
+
 /// One line of `mods/index.txt`: `file.txt | Name | What it does | Author` (author optional).
 #[derive(Debug, PartialEq, Clone, Default)]
 pub struct Entry {

@@ -1,0 +1,3 @@
+# WinRust Store index: approved projects only.
+# file | commit | sha256 | name | category | author
+# (empty until the first project is approved)
