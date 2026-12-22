@@ -55,7 +55,7 @@ Mark a task with `[x]` only after its code is written, checked and merged.
 - [x] Report button wired to a pre-filled issue (issue tool + mod store footer).
 - [ ] Project card: icon, name, author, short description, category, Reviewed badge, Install/Remove.
 - [ ] Detail view: screenshots, video, full description, permissions, Report button.
-- [ ] Install per user, outside the elevated installer.
+- [x] Install per user, outside the elevated installer (install_dir/is_installed helpers).
 - [ ] Remove.
 - [ ] Updates tab with what changed and rollback.
 - [ ] Collections: install a set in one go.
