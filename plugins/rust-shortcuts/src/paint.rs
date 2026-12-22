@@ -3,7 +3,7 @@ use crate::{wide, APP};
 use std::{mem::zeroed, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
-    Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*, GdiPlus::*},
+    Graphics::{Gdi::*, GdiPlus::*},
     UI::{Controls::SetScrollInfo, WindowsAndMessaging::{GetClientRect, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE}},
 };
 use winrust_common::shortcuts as sc;
@@ -96,14 +96,7 @@ unsafe fn text_w(dc: HDC, font: isize, s: &str) -> i32 {
 
 pub(crate) unsafe fn frame(hwnd: HWND) {
     let t = theme();
-    let set = |attr: u32, v: u32| {
-        DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as *const _, 4);
-    };
-    set(20, !winrust_common::style::style().light() as u32);
-    set(35, t.side);
-    set(36, t.fg);
-    set(34, t.sep);
-    set(33, if t.square { 1 } else { 2 });
+    unsafe { winrust_common::style::apply_frame(hwnd, Some(t.side), Some(t.sep)) };
 }
 
 pub(crate) fn refresh_fonts() {

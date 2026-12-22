@@ -1594,12 +1594,7 @@ pub(crate) unsafe fn bar_settings() {
 /// Title bar and border in the style's colours (Windows 11; older Windows keeps its own), as in rust-settings.
 unsafe fn frame(h: HWND) {
     let p = pal();
-    let set = |attr: u32, v: u32| windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, attr, &v as *const u32 as _, 4);
-    set(20, !style().light() as u32); // dark caption buttons, except on the light styles
-    set(35, mix(p.bg, p.text, 0.03)); // caption: one surface with the section list
-    set(36, p.text);
-    set(34, mix(p.bg, p.text, 0.1));
-    set(33, if style().square() { 1 } else { 2 });
+    unsafe { winrust_common::style::apply_frame(h, Some(mix(p.bg, p.text, 0.03)), Some(mix(p.bg, p.text, 0.1))) }; // the caption is one surface with the section list
 }
 
 /// The content height in logical px.

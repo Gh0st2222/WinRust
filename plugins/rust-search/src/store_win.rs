@@ -333,7 +333,7 @@ unsafe fn restyle(h: HWND) {
     for f in ss(|s| std::mem::replace(&mut s.fonts, fonts)) {
         DeleteObject(f as _);
     }
-    let (round, dark, border) = (if style().square() { 1i32 } else { 2i32 }, !style().light() as i32, rgb(c_border()) as i32);
+    let (round, dark, border) = (if style().square() { 1i32 } else if style().flat() { 3i32 } else { 2i32 }, !style().light() as i32, rgb(c_border()) as i32);
     DwmSetWindowAttribute(h, 33, &round as *const _ as _, 4);
     DwmSetWindowAttribute(h, 20, &dark as *const _ as _, 4);
     DwmSetWindowAttribute(h, 34, &border as *const _ as _, 4);

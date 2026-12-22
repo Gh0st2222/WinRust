@@ -245,6 +245,10 @@ impl Style {
     pub fn mono(self) -> bool {
         self == Style::Terminal
     }
+    /// Flat hairline chrome (the Graphite look): 1px borders, small window corners, mono metadata labels.
+    pub fn flat(self) -> bool {
+        self == Style::Graphite
+    }
     /// Dark text on a light background.
     pub fn light(self) -> bool {
         matches!(self, Style::Road | Style::Win98 | Style::Win11Light) || (self == Style::Mac && mac_light())
@@ -1474,6 +1478,22 @@ pub unsafe fn set_glass(hwnd: windows_sys::Win32::Foundation::HWND, tint: u32, a
     unsafe { f(hwnd, &mut d) };
 }
 
+/// The frame of every window: immersive dark caption, corner preference, border and caption colours, all from the current
+/// style (Windows 11 only; older Windows ignores the calls and keeps its own frame). Apps that paint their chrome on a
+/// surface colour pass it as 'caption'; 'border' overrides the style's border colour the same way.
+///
+/// # Safety
+/// `hwnd` must be a valid, live window handle for the duration of this call.
+pub unsafe fn apply_frame(hwnd: windows_sys::Win32::Foundation::HWND, caption: Option<u32>, border: Option<u32>) {
+    let s = style();
+    let p = pal();
+    let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
+    set(20, !s.light() as u32); // immersive dark mode, except on the light styles
+    set(33, if s.square() { 1 } else if s.flat() { 3 } else { 2 }); // corners: square / small round / round
+    set(34, border.unwrap_or(p.line)); // the border; a hairline on the flat styles
+    set(35, caption.unwrap_or(p.bg)); // the caption
+    set(36, p.text); // the caption text
+}
 /// The icon font: Segoe Fluent Icons (Windows 11, same code points) or Segoe MDL2 Assets.
 pub fn icon_face() -> &'static str {
     static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();

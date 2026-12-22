@@ -363,7 +363,7 @@ unsafe fn windows(r: Rt) -> (HWND, HWND) {
     let (x, y) = plan::pill_at(r, (work.left, work.top, work.right, work.bottom), w, h, px(12));
     let pill = CreateWindowExW(ex, pill_cls.as_ptr(), null(), WS_POPUP, x, y, w, h, null_mut(), null_mut(), hi, null());
     if !pill.is_null() {
-        let round: i32 = if style().square() { 1 } else { 2 };
+        let round: i32 = if style().square() { 1i32 } else if style().flat() { 3i32 } else { 2i32 };
         DwmSetWindowAttribute(pill, 33, &round as *const _ as *const _, 4); // DWMWA_WINDOW_CORNER_PREFERENCE (Windows 11)
         SetWindowDisplayAffinity(pill, WDA_EXCLUDEFROMCAPTURE);
         ShowWindow(pill, SW_SHOWNOACTIVATE);

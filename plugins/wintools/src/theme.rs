@@ -4,7 +4,7 @@ use crate::{draw, gui::*};
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
-    Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
+    Graphics::{Gdi::*},
     UI::Shell::{DefSubclassProc, SetWindowSubclass},
 };
 use winrust_common::style::{self, Style, pal};
@@ -159,13 +159,10 @@ unsafe extern "system" fn swap_font(h: HWND, lp: LPARAM) -> i32 {
 /// (Re)colours the window, its title bar, menu and controls.
 fn apply(main: HWND) {
     let p = pal();
-    let dark = !style::style().light() as i32;
     unsafe {
-        // 20 dark title bar, 35 caption colour, 36 caption text (the last two are Windows 11 only, ignored elsewhere)
+        // the frame: dark title bar, corner preference, border and caption colours (the last three are Windows 11 only)
         let caption = if GetPropW(main, w("wr-strip").as_ptr()).is_null() { p.bg } else { strip() };
-        for (attr, value) in [(20, dark as u32), (35, caption), (36, p.text)] {
-            DwmSetWindowAttribute(main, attr, (&value as *const u32).cast(), 4);
-        }
+        winrust_common::style::apply_frame(main, Some(caption), None);
         EnumChildWindows(main, Some(style_child), 0);
         let bar = GetMenu(main);
         if !bar.is_null() {

@@ -1,6 +1,6 @@
 use windows_sys::Win32::{
     Foundation::HWND,
-    Graphics::{Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE}, Gdi::{RedrawWindow, RDW_FRAME, RDW_INVALIDATE}},
+    Graphics::{Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE}, Gdi::{RedrawWindow, RDW_FRAME, RDW_INVALIDATE}},
     UI::{Accessibility::{HIGHCONTRASTW, HCF_HIGHCONTRASTON}, WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW}},
 };
 
@@ -18,6 +18,9 @@ pub(super) fn apply(hwnd: HWND) {
     };
     let set = |attr: i32, value: u32| unsafe { DwmSetWindowAttribute(hwnd, attr as u32, (&raw const value).cast(), size_of::<u32>() as u32) };
     set(DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark));
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, if winrust_common::style::style().square() { 1 } else if winrust_common::style::style().flat() { 3 } else { 2 });
+    // The border follows the style; a contrast theme keeps its own colours.
+    if !high_contrast { set(DWMWA_BORDER_COLOR, winrust_common::style::pal().line); }
     // The immersive flag alone can keep a light caption when Windows uses Light.
     // Older Windows without explicit caption colors retains its own native frame.
     set(DWMWA_CAPTION_COLOR, caption);

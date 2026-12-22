@@ -151,12 +151,7 @@ pub(super) fn max_scroll(rows: usize, ch: i32) -> i32 {
 /// Paints the title bar and border in the style's colours (Windows 11; older Windows ignores the calls and keeps its own).
 pub(super) unsafe fn frame(hwnd: HWND) {
     let t = theme();
-    let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
-    set(20, !winrust_common::style::style().light() as u32); // dark caption buttons, except on the light style
-    set(35, t.side); // caption colour: one surface with the sidebar
-    set(36, t.fg); // caption text
-    set(34, t.sep); // border
-    set(33, if t.square { 1 } else { 2 }); // corners: square / round
+    unsafe { winrust_common::style::apply_frame(hwnd, Some(t.side), Some(t.sep)) }; // the caption is one surface with the sidebar
 }
 
 /// (Re)creates the fonts when the style's face (Segoe UI Variable / Consolas) differs from the one in use.
