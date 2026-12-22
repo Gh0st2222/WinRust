@@ -16,6 +16,7 @@ const CARD_H: i32 = 132;
 const GAP: i32 = 14;
 
 const WM_APPS_DATA: u32 = WM_APP + 21;
+const WM_APPS_INSTALL_DONE: u32 = WM_APP + 22;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
@@ -37,6 +38,7 @@ struct St {
     scroll: i32,
     hover: Option<Hit>,
     busy: bool,
+    status: String,
 }
 thread_local!(static S: RefCell<St> = RefCell::new(St::default()));
 fn ss<R>(f: impl FnOnce(&mut St) -> R) -> R { S.with(|s| f(&mut s.borrow_mut())) }
@@ -149,6 +151,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             InvalidateRect(h, null(), 0);
             0
         }
+        WM_APPS_INSTALL_DONE => {
+            let msg = *Box::from_raw(lp as *mut String);
+            ss(|s| { s.busy = false; s.status = msg; });
+            InvalidateRect(h, null(), 0);
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_PAINT => { paint(h); 0 }
         WM_DESTROY => { for f in ss(|s| std::mem::take(&mut s.fonts)) { DeleteObject(f as _); } ss(|s| s.hwnd = 0); 0 }
@@ -231,13 +239,23 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
             if ss(|s| s.busy) { return; }
             if store::is_installed(&e.name) {
                 let _ = store::remove_project(&e.name);
+                InvalidateRect(h, null(), 0);
             } else {
-                ss(|s| s.busy = true);
-                let url = store::author_url(&e.author);
-                let _ = store::open_in_browser(&url);
-                ss(|s| s.busy = false);
+                ss(|s| { s.busy = true; s.status.clear(); });
+                InvalidateRect(h, null(), 0);
+                let hw = h as isize;
+                let entry = e.clone();
+                std::thread::spawn(move || {
+                    let res = store::install_project(&entry);
+                    unsafe {
+                        let msg = match res {
+                            Ok(_) => String::new(),
+                            Err(err) => format!("Install failed: {err}"),
+                        };
+                        PostMessageW(hw as HWND, WM_APPS_INSTALL_DONE, 0, Box::into_raw(Box::new(msg)) as isize);
+                    }
+                });
             }
-            InvalidateRect(h, null(), 0);
         }
         Some(Hit::Report) => {
             let version = winrust_common::install::installed_version().unwrap_or_else(|| "unknown".to_string());
@@ -293,7 +311,7 @@ unsafe fn paint(h: HWND) {
         // button
         let br = button_rect(r);
         let installed = store::is_installed(&e.name);
-        let label = if installed { t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除", tw: "移除").to_string() } else { t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", tw: "開啟").to_string() };
+        let label = if installed { t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除", tw: "移除").to_string() } else { t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装", tw: "安裝").to_string() };
         let bb = CreateSolidBrush(rgb(if installed { (0x80,0x40,0x40) } else { acc })); let brr = RECT { left: p(br.0), top: p(br.1), right: p(br.2), bottom: p(br.3) }; FillRect(dc, &brr, bb); DeleteObject(bb);
         let fg = if installed { txt } else { bg };
         draw_text(dc, &label, p(br.0) + p(8), p(br.1) + p(4), fg, 11, 700, sc, &fonts);
@@ -302,7 +320,11 @@ unsafe fn paint(h: HWND) {
     let n = match &ss(|s| s.list.clone()) { Some(Some(v)) => v.len(), Some(None) => 0, None => 0 };
     let loading = ss(|s| s.list.is_none());
     let noconn = ss(|s| matches!(s.list, Some(None)));
-    let msg = if loading { t!("Загрузка…", "Loading…", ja: "読み込み中…", pt: "Carregando…", zh: "加载中…", tw: "載入中…").to_string() }
+    let busy = ss(|s| s.busy);
+    let status = ss(|s| s.status.clone());
+    let msg = if busy { t!("Установка…", "Installing…", ja: "インストール中…", pt: "Instalando…", zh: "安装中…", tw: "安裝中…").to_string() }
+             else if !status.is_empty() { status }
+             else if loading { t!("Загрузка…", "Loading…", ja: "読み込み中…", pt: "Carregando…", zh: "加载中…", tw: "載入中…").to_string() }
              else if noconn { t!("Нет соединения", "No connection", ja: "接続なし", pt: "Sem conexão", zh: "无连接", tw: "無連線").to_string() }
              else if n == 0 { t!("Пока нет одобренных проектов", "No approved projects yet", ja: "承認済みプロジェクトはまだありません", pt: "Ainda não há projetos aprovados", zh: "暂无已批准的项目", tw: "尚無已核准的專案").to_string() }
              else { format!("{n} approved projects") };
