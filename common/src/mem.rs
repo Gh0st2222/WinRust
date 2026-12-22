@@ -95,7 +95,7 @@ pub fn should_purge(l: Lists, total: u64) -> bool {
 
 /// The switch file of the auto purge (rtaskmgr's Speed page writes it, topbar's thread acts on it).
 pub fn auto_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join(r"WinRust\autopurge.txt"))
+    Some(PathBuf::from(crate::launch::program_data_dir()).join(r"WinRust\autopurge.txt"))
 }
 
 pub fn auto_on() -> bool {

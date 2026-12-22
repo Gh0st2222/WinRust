@@ -180,7 +180,7 @@ pub enum Tool {
 pub const TOOLS: [Tool; 6] = [Tool::Search, Tool::Topbar, Tool::Explorer, Tool::TaskMgr, Tool::PhotoView, Tool::WizTree];
 
 fn pf(rel: &str) -> bool {
-    std::env::var_os("ProgramFiles").is_some_and(|p| PathBuf::from(p).join(rel).is_file())
+    PathBuf::from(crate::launch::program_files_dir()).join(rel).is_file()
 }
 
 fn user_bin(exe: &str) -> bool {
@@ -242,9 +242,8 @@ impl Tool {
             Tool::PhotoView => pf(r"photoview\photoview.exe"),
             Tool::WizTree => {
                 pf(r"winrust-disk\wiztree.exe")
-                    || std::env::var_os("ProgramFiles")
-                        .map(|p| PathBuf::from(p).join(r"wiztree\wiztree.exe"))
-                        .is_some_and(|p| p.is_file() && std::fs::read(p).is_ok_and(|b| b.windows(12).any(|w| w == b"WinRust Disk")))
+                    || std::fs::read(PathBuf::from(crate::launch::program_files_dir()).join(r"wiztree\wiztree.exe"))
+                        .is_ok_and(|b| b.windows(12).any(|w| w == b"WinRust Disk"))
             }
         }
     }
@@ -400,7 +399,8 @@ pub fn file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("WINRUST_SHORTCUTS") {
         return Some(p.into());
     }
-    std::env::var_os("APPDATA").or_else(|| std::env::var_os("ProgramData")).map(|p| PathBuf::from(p).join("WinRust").join("shortcuts.txt"))
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(crate::launch::program_data_dir()));
+    Some(base.join("WinRust").join("shortcuts.txt"))
 }
 
 fn legacy_launcher_file() -> Option<PathBuf> {
@@ -558,9 +558,9 @@ pub fn current_mods() -> u32 {
 
 /// rust-shortcuts.exe: where the installer puts it, else next to this program (a development build).
 pub fn tool_exe() -> Option<PathBuf> {
-    let installed = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"rust-shortcuts\rust-shortcuts.exe"));
+    let installed = PathBuf::from(crate::launch::program_files_dir()).join(r"rust-shortcuts\rust-shortcuts.exe");
     let beside = std::env::current_exe().ok().map(|e| e.with_file_name("rust-shortcuts.exe"));
-    [installed, beside].into_iter().flatten().find(|p| p.is_file())
+    [Some(installed), beside].into_iter().flatten().find(|p| p.is_file())
 }
 
 /// Opens the shortcut settings, on the page of `tool` (a tool id) when given. With the user's normal rights.

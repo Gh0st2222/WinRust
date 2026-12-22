@@ -41,7 +41,7 @@ pub const SHARED_FILES: &[&str] = &[
 
 /// %ProgramData%\WinRust, where shared look and bar settings live.
 pub fn data_dir() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust"))
+    Some(PathBuf::from(crate::launch::program_data_dir()).join("WinRust"))
 }
 
 /// %ProgramData%\WinRust\`name`.

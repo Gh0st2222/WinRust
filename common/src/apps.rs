@@ -67,11 +67,14 @@ pub fn is_start_menu_app(path: &str) -> bool {
 }
 
 /// This account's Start Menu programs folders, lower case and ending in `\`: the all-users one (ProgramData) and the
-/// user's own (APPDATA), the two Start itself lists. Empty when neither variable is set.
+/// user's own (APPDATA), the two Start itself lists. The user's one is left out when APPDATA is not set.
 pub fn own_start_menus() -> Vec<String> {
-    ["ProgramData", "APPDATA"]
+    let mut bases = vec![crate::launch::program_data_dir()];
+    if let Some(a) = std::env::var_os("APPDATA").filter(|a| !a.is_empty()) {
+        bases.push(a.to_string_lossy().into_owned());
+    }
+    bases
         .iter()
-        .filter_map(|v| std::env::var(v).ok().filter(|b| !b.is_empty()))
         .map(|b| format!(r"{}\microsoft\windows\start menu\programs\", b.trim_end_matches('\\').to_lowercase()))
         .collect()
 }
@@ -308,10 +311,12 @@ mod shell {
             }
         }
         let mut out = vec![];
-        for var in ["ProgramData", "APPDATA"] {
-            if let Some(b) = std::env::var_os(var) {
-                walk(&std::path::PathBuf::from(b).join(r"Microsoft\Windows\Start Menu\Programs"), 0, &mut out);
-            }
+        let mut bases = vec![std::path::PathBuf::from(crate::launch::program_data_dir())];
+        if let Some(b) = std::env::var_os("APPDATA") {
+            bases.push(std::path::PathBuf::from(b));
+        }
+        for b in bases {
+            walk(&b.join(r"Microsoft\Windows\Start Menu\Programs"), 0, &mut out);
         }
         out
     }

@@ -9,7 +9,7 @@ pub const ARP_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Unins
 
 /// `%ProgramFiles%\WinRust`, where the installed `WinRust.exe` and its update markers live.
 pub fn home() -> PathBuf {
-    PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())).join("WinRust")
+    PathBuf::from(crate::launch::program_files_dir()).join("WinRust")
 }
 
 /// `%ProgramFiles%\WinRust\WinRust.exe`.

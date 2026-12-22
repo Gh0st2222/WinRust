@@ -82,7 +82,7 @@ pub fn wlan_api() -> bool {
 
 /// The installed rust-explorer.
 pub fn file_manager() -> Option<PathBuf> {
-    std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\rust-explorer.exe")).filter(|p| p.is_file())
+    Some(PathBuf::from(launch::program_files_dir()).join(r"rust-explorer\rust-explorer.exe")).filter(|p| p.is_file())
 }
 
 /// Redirect Windows Explorer entry points only while the replacement is enabled.
@@ -95,7 +95,7 @@ pub fn reveal(path: &str) {
     use std::{os::windows::process::CommandExt, process::Command};
     let _ = match file_manager() {
         Some(rx) => Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn(),
-        None => Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn(),
+        None => Command::new(launch::system_program("explorer.exe")).raw_arg(format!("/select,\"{path}\"")).spawn(),
     };
 }
 
@@ -193,7 +193,13 @@ static LANG: AtomicU8 = AtomicU8::new(u8::MAX); // MAX = not read yet, else a `L
 static LANG_AT: AtomicU64 = AtomicU64::new(0); // when lang.txt was last read, ms since 1970
 
 fn file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("lang.txt"))
+    // Debug builds and tests can isolate the file under WINRUST_TEST_ROOT; release builds always use Windows' ProgramData.
+    if cfg!(debug_assertions) {
+        if let Some(root) = std::env::var_os("WINRUST_TEST_ROOT") {
+            return Some(PathBuf::from(root).join("WinRust").join("lang.txt"));
+        }
+    }
+    Some(PathBuf::from(launch::program_data_dir()).join("WinRust").join("lang.txt"))
 }
 
 /// The current language at run time. In code that has unit tests use `lang!()` instead: it is always Russian under `cargo test`.

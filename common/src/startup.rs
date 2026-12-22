@@ -41,12 +41,12 @@ impl Scope {
     }
 
     pub fn folder_path(self) -> Option<PathBuf> {
-        let var = match self {
-            Self::HkcuStartupFolder => "APPDATA",
-            Self::HklmStartupFolder => "ProgramData",
+        let base = match self {
+            Self::HkcuStartupFolder => std::env::var_os("APPDATA").map(PathBuf::from)?,
+            Self::HklmStartupFolder => PathBuf::from(crate::launch::program_data_dir()),
             _ => return None,
         };
-        std::env::var_os(var).map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs\Startup"))
+        Some(base.join(r"Microsoft\Windows\Start Menu\Programs\Startup"))
     }
 }
 

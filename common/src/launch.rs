@@ -64,7 +64,7 @@ fn exe_target(target: &str) -> String {
     if target.contains(['\\', '/', ':']) {
         return target.to_string();
     }
-    let full = format!("{}\\{}", system32_dir(), target);
+    let full = system_program(target);
     if Path::new(&full).is_file() { full } else { target.to_string() }
 }
 
@@ -149,10 +149,11 @@ pub fn program(target: &str) -> bool {
     if ext_of(target) == "cpl" {
         // keep the applet path as the argument: `control.exe "C:\\Windows\\System32\\appwiz.cpl"` works for a full path too
         let cpl = cpl_target(target);
-        if elevated() && as_session_user(&format!("\"control.exe\" \"{cpl}\"")) {
+        let control = system_program("control.exe");
+        if elevated() && as_session_user(&format!("\"{control}\" \"{cpl}\"")) {
             return true;
         }
-        if shell_execute_args("control.exe", &cpl) {
+        if shell_execute_args(&control, &cpl) {
             return true;
         }
     }
@@ -165,7 +166,7 @@ pub fn program(target: &str) -> bool {
         // Task Manager asks an admin for elevation ("highestAvailable"): a limited token cannot start it, and runas
         // fails after it has started, so nothing happened without rtaskmgr-win32 (#1000)
         if Path::new(target).file_name().is_some_and(|n| n.eq_ignore_ascii_case("taskmgr.exe")) {
-            return shell_execute(target);
+            return shell_execute(&system_program(target));
         }
         if Command::new(system_program("runas")).args(["/trustlevel:0x20000", &exe]).creation_flags(NO_WINDOW).spawn().is_ok() {
             return true;
@@ -223,7 +224,8 @@ pub fn new_instance(exe: &str, args: &str, shortcut: &str) -> bool {
     if !exe.is_empty() && start_line(&shortcut_line(exe, args), exe, args) {
         return true;
     }
-    !shortcut.is_empty() && executable_args(Path::new("explorer.exe"), &[shortcut])
+    let explorer = system_program("explorer.exe");
+    !shortcut.is_empty() && executable_args(Path::new(explorer.as_str()), &[shortcut])
 }
 
 /// The command lines that start `exe` with `args` (what its shortcut passes, as the shortcut has it) on each of `files`,
@@ -481,9 +483,12 @@ mod tests {
     }
 
     #[test]
-    fn bare_program_names_resolve_to_system32() {
+    fn bare_program_names_resolve_to_windows_folders() {
         let p = exe_target("taskmgr.exe");
         assert!(p.to_lowercase().ends_with(r"\system32\taskmgr.exe"), "{p}");
+        let e = exe_target("explorer.exe");
+        assert!(std::path::Path::new(&e).is_file(), "{e}");
+        assert_eq!(std::path::Path::new(&e).parent().and_then(|p| p.to_str()).map(str::to_lowercase), Some(super::windows_dir().to_lowercase()), "{e}");
         assert_eq!(exe_target(r"C:\Windows\System32\taskmgr.exe"), r"C:\Windows\System32\taskmgr.exe");
         assert_eq!(exe_target("no-such-winrust-tool.exe"), "no-such-winrust-tool.exe");
     }

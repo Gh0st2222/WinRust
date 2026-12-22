@@ -21,7 +21,7 @@ const KEEP: &[&str] = &[
 ];
 
 fn profile_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join(r"WinRust\profile.txt"))
+    Some(PathBuf::from(crate::launch::program_data_dir()).join(r"WinRust\profile.txt"))
 }
 
 /// The "Game" profile is on (rtaskmgr writes `game` as the first line of profile.txt).
