@@ -420,11 +420,11 @@ fn shell_execute(target: &str) -> bool {
     shell_execute_args(target, "")
 }
 
-/// Open a URL (or any shell target) with the shell's default handler, without cmd.exe parsing it.
+/// Open a URL with the shell's default handler, without cmd.exe parsing it.
 /// Only `http`/`https` and `mailto` targets are accepted.
 pub fn url(target: &str) -> bool {
     let t = target.trim();
-    let ok = ["https://", "http://", "mailto:"].iter().any(|p| t.len() > p.len() && t[..p.len()].eq_ignore_ascii_case(p));
+    let ok = ["https://", "http://", "mailto:"].iter().any(|p| t.len() > p.len() && t.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)));
     ok && shell_execute(t)
 }
 
@@ -439,7 +439,17 @@ fn shell_execute_args(file: &str, args: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{cpl_target, exe_target, file_command_lines, is_program, line_params, shortcut_line, system_program, system_program_with};
+    use super::{cpl_target, exe_target, file_command_lines, is_program, line_params, shortcut_line, system_program, system_program_with, url};
+
+    #[test]
+    fn url_accepts_only_web_and_mail_targets() {
+        assert!(!url("file:///C:/Windows/System32/cmd.exe"));
+        assert!(!url("cmd.exe"));
+        assert!(!url("https://"));
+        assert!(!url(""));
+        // a non-ASCII target must be refused, not panic on a byte slice
+        assert!(!url("https\u{e9}x"));
+    }
 
     #[test]
     fn new_instance_keeps_shortcut_arguments_without_an_empty_file() {
