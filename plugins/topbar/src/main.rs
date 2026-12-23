@@ -60,6 +60,7 @@ mod lunar; // Chinese lunar dates of the calendar, pure so they can be tested on
 mod shelf; // the notch a dock that got out of the way leaves at the bottom edge
 mod argus; // Argus's taskbar readings, hosted on the bar when its own taskbar is hidden
 mod barmenu; // the bar's right-click menu: which items it has, in what order
+mod foreign; // the style's frame on the windows of other programs
 mod arrange; // the Windows 10 arrangements of the menu: cascade, stacked, side by side, and their undo
 mod island; // the Dynamic Island: a collapsible pill / notch at the top of the screen
 mod thumbs;
@@ -1603,7 +1604,8 @@ fn main() {
         SHOWN.set(std::fs::read_to_string(appdata_file("topbar-tray.txt")).ok().map(|s| s.lines().map(str::to_string).collect()).or_else(windows_promoted));
         load_pins();
         fly::init(GetModuleHandleW(null()));
-        thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
+        foreign::spawn(); // the style's frame on the windows of other programs
+    thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
         thread::spawn(winrust_common::mem::auto_loop); // standby purge when memory runs short, switched on from the task manager's Speed page
         let hi = GetModuleHandleW(null());
         let class = wide("topbar");
