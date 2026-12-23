@@ -431,6 +431,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             frame(hwnd);
             winrust_common::icons::apply(hwnd, 1);
             sync_ui_font_row(hwnd);
+            InvalidateRect(hwnd, null(), 0); // without it the screen keeps the old look: a screenshot forces a repaint and shows the new one
             return 0;
         }
         if msg == winrust_common::shortcuts::msg() {

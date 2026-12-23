@@ -396,6 +396,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             frame::refresh(hwnd);
             reload_font();
             winrust_common::icons::apply(hwnd, 1);
+            InvalidateRect(hwnd, null(), 0); // without it the screen keeps the old look: a screenshot forces a repaint and shows the new one
             return 0;
         }
         let client = || {
