@@ -4,7 +4,7 @@ use std::{mem::zeroed, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     Graphics::{Gdi::*, GdiPlus::*},
-    UI::{Controls::SetScrollInfo, WindowsAndMessaging::{GetClientRect, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE}},
+    UI::{Controls::{SetScrollInfo, SetWindowTheme}, WindowsAndMessaging::{GetClientRect, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE}},
 };
 use winrust_common::shortcuts as sc;
 use winrust_common::style::mix;
@@ -97,6 +97,9 @@ unsafe fn text_w(dc: HDC, font: isize, s: &str) -> i32 {
 pub(crate) unsafe fn frame(hwnd: HWND) {
     let t = theme();
     unsafe { winrust_common::style::apply_frame(hwnd, Some(t.side), Some(t.sep)) };
+    // the window's own scrollbar is drawn by Windows: dark theme for dark styles, it stays light otherwise
+    let sb = if winrust_common::style::style().light() { "Explorer" } else { "DarkMode_Explorer" };
+    unsafe { SetWindowTheme(hwnd, wide(sb).as_ptr(), std::ptr::null()) };
 }
 
 pub(crate) fn refresh_fonts() {

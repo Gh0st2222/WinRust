@@ -3,6 +3,7 @@
 
 use super::*;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+use windows_sys::Win32::UI::Controls::SetWindowTheme;
 use winrust_common::style::{Style, on_accent};
 
 /// `a` -> `b` by `t` (0..1), per channel.
@@ -152,6 +153,9 @@ pub(super) fn max_scroll(rows: usize, ch: i32) -> i32 {
 pub(super) unsafe fn frame(hwnd: HWND) {
     let t = theme();
     unsafe { winrust_common::style::apply_frame(hwnd, Some(t.side), Some(t.sep)) }; // the caption is one surface with the sidebar
+    // the window's own scrollbar is drawn by Windows: dark theme for dark styles, it stays light otherwise
+    let sb = if winrust_common::style::style().light() { "Explorer" } else { "DarkMode_Explorer" };
+    unsafe { SetWindowTheme(hwnd, wide(sb).as_ptr(), std::ptr::null()) };
 }
 
 /// (Re)creates the fonts when the style's face (Segoe UI Variable / Consolas) differs from the one in use.
