@@ -609,6 +609,8 @@ fn main() {
         if hwnd.is_null() { return; }
         winrust_common::icons::apply(hwnd, 1);
         frame::apply(hwnd);
+        // the WinRust title bar in the window's top strip (the client keeps its place below it)
+        winrust_common::titlebar::hook(hwnd);
         ShowWindow(hwnd, SW_SHOW);
         if let Some(p) = std::env::args_os().nth(1) {
             open(hwnd, Path::new(&p));

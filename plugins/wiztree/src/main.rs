@@ -518,6 +518,8 @@ fn main() {
         winrust_common::shortcuts::allow_broadcast(hwnd); // runs elevated, the settings program does not
         winrust_common::icons::apply(hwnd, 1);
         title_bar(hwnd);
+        // the WinRust title bar in the window's top strip (the client keeps its place below it)
+        winrust_common::titlebar::hook(hwnd);
         rescan(hwnd, drive);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {

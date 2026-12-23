@@ -198,6 +198,8 @@ fn main() {
     if let Some(h) = win.handle.hwnd() {
         single::mark_window(h);
         single::ensure_on_screen(h);
+        // the WinRust title bar in the window's top strip (the client keeps its place below it)
+        winrust_common::titlebar::hook(h as *mut std::ffi::c_void);
     }
     let mut search = nwg::TextInput::default();
     nwg::TextInput::builder()
