@@ -43,6 +43,7 @@ mod rows;
 mod security;
 mod scrollbar;
 mod draw;
+mod titlebar;
 mod input;
 mod prompts;
 use labels::*;
@@ -424,6 +425,20 @@ const EM_LIMITTEXT: u32 = 0xC5;
 const EM_SETSEL: u32 = 0xB1;
 const EM_SETMARGINS: u32 = 0xD3;
 
+/// The content area of the window: the client minus the title bar the app draws at the top.
+pub(crate) fn content_rect(hwnd: HWND) -> RECT {
+    let mut rc: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetClientRect(hwnd, &mut rc) };
+    rc.bottom = (rc.bottom - titlebar::height()).max(0);
+    rc
+}
+
+/// Mouse coordinates of the content area: the title bar takes the top rows.
+fn content_lp(lp: LPARAM) -> LPARAM {
+    let y = ((lp >> 16) as i16 as i32) - titlebar::height();
+    ((((y as i16 as u16) as usize) << 16) | ((lp & 0xFFFF) as usize)) as LPARAM
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == winrust_common::style::msg() {
@@ -445,6 +460,58 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return 0;
         }
         match msg {
+            WM_NCCALCSIZE => {
+                if wp == 0 {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+                // the client covers the whole window: the title bar is drawn by the app (glass in Oxid); the vertical
+                // scrollbar keeps its strip on the right, drawn by Windows in the non-client area
+                let p = &mut *(lp as *mut NCCALCSIZE_PARAMS);
+                let r = &mut p.rgrc[0];
+                if IsZoomed(hwnd) != 0 {
+                    let fx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    let fy = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    r.left += fx;
+                    r.right -= fx;
+                    r.top += fy;
+                    r.bottom -= fy;
+                }
+                let mut sb: SCROLLBARINFO = std::mem::zeroed();
+                sb.cbSize = size_of::<SCROLLBARINFO>() as u32;
+                if GetScrollBarInfo(hwnd, OBJID_VSCROLL, &mut sb) != 0 && sb.rgstate[0] & 0x8000 == 0 /* STATE_SYSTEM_INVISIBLE */ {
+                    r.right -= GetSystemMetrics(SM_CXVSCROLL);
+                }
+                0
+            }
+            WM_NCHITTEST => {
+                let (sx, sy) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let mut wr: RECT = std::mem::zeroed();
+                GetWindowRect(hwnd, &mut wr);
+                let (x, y) = (sx - wr.left, sy - wr.top);
+                let mut cr: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut cr);
+                if x >= cr.right {
+                    return HTVSCROLL as LRESULT; // the scrollbar strip is Windows'
+                }
+                let (w, h) = (cr.right, cr.bottom);
+                if IsZoomed(hwnd) == 0 {
+                    let b = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    let (l, r, t, bt) = (x < b, x >= w - b, y < b, y >= h - b);
+                    if l && t { return HTTOPLEFT as LRESULT; }
+                    if r && t { return HTTOPRIGHT as LRESULT; }
+                    if l && bt { return HTBOTTOMLEFT as LRESULT; }
+                    if r && bt { return HTBOTTOMRIGHT as LRESULT; }
+                    if l { return HTLEFT as LRESULT; }
+                    if r { return HTRIGHT as LRESULT; }
+                    if t { return HTTOP as LRESULT; }
+                    if bt { return HTBOTTOM as LRESULT; }
+                }
+                if y < titlebar::height() {
+                    // the bar drags the window (and double-click maximises); its buttons are the app's
+                    return if titlebar::hit(x, y, w) != 0 { HTCLIENT } else { HTCAPTION } as LRESULT;
+                }
+                HTCLIENT as LRESULT
+            }
             WM_PAINT => {
                 paint(hwnd);
                 0
@@ -467,10 +534,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let (ed, dpi) = APP.with_borrow(|a| (a.edit, a.dpi));
                 let search = GetDlgItem(hwnd, APP_SEARCH);
                 if ed != 0 || !search.is_null() {
-                    let mut rc: RECT = std::mem::zeroed();
-                    GetClientRect(hwnd, &mut rc);
+                    let rc = content_rect(hwnd);
                     let (field, e) = if ed != 0 { (ed as HWND, bar(rc.right, rc.bottom, dpi).1) } else { (search, search_rect(rc.right, dpi).1) };
-                    MoveWindow(field, e.left, e.top, e.right - e.left, e.bottom - e.top, 1);
+                    MoveWindow(field, e.left, e.top + titlebar::height(), e.right - e.left, e.bottom - e.top, 1);
                 }
                 InvalidateRect(hwnd, null(), 0); // a changed theme repaints in it
                 0
@@ -578,8 +644,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     pt.x >= 0 && pt.x < SIDE * dpi / 96
                 };
                 if on_sidebar {
-                    let mut rc: RECT = std::mem::zeroed();
-                    GetClientRect(hwnd, &mut rc);
+                    let rc = content_rect(hwnd);
                     let step = -((delta as i32) * NAV_H / 120);
                     APP.with_borrow_mut(|a| {
                         let max = nav_max_scroll(a.pages.len(), rc.bottom * 96 / a.dpi.max(1));
@@ -660,8 +725,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 0
             }
-            WM_MOUSEMOVE => on_mousemove(hwnd, lp),
+            WM_MOUSEMOVE => {
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let tb = titlebar::height();
+                titlebar::hover(hwnd, (y < tb).then_some((x, y)));
+                on_mousemove(hwnd, content_lp(lp))
+            }
             WM_MOUSELEAVE => {
+                titlebar::hover(hwnd, None);
                 let back = home::FX.with_borrow_mut(|f| std::mem::take(&mut f.back_hover));
                 let cleared = APP.with_borrow_mut(|a| {
                     let h = a.hover.take().is_some();
@@ -675,6 +746,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_LBUTTONUP => {
+                if ((lp >> 16) as i16 as i32) < titlebar::height() {
+                    return 0;
+                }
+                let lp = content_lp(lp);
                 ReleaseCapture();
                 release_tile(hwnd, lp);
                 let dropped = APP.with_borrow_mut(|a| {
@@ -698,9 +773,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 0
             }
-            WM_LBUTTONDOWN => on_lbuttondown(hwnd, lp),
+            WM_LBUTTONDOWN => {
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                if y < titlebar::height() {
+                    titlebar::click(hwnd, x, y);
+                    0
+                } else {
+                    on_lbuttondown(hwnd, content_lp(lp))
+                }
+            }
             WM_RBUTTONUP => {
-                wifi_menu(hwnd, (lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                if y < titlebar::height() {
+                    titlebar::menu(hwnd, x, y);
+                } else {
+                    wifi_menu(hwnd, x, y - titlebar::height());
+                }
                 0
             }
             WM_KEYDOWN => on_keydown(hwnd, wp),

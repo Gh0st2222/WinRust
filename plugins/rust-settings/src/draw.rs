@@ -303,18 +303,22 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         scrollbar::sync(hwnd);
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
+        let mut full: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut full);
+        let tb = titlebar::height();
+        // the title bar is drawn by the app over the top; the content keeps its own coordinates below it
+        let mut rc = full;
+        rc.bottom = (rc.bottom - tb).max(0);
         let (cw, ch) = (rc.right, rc.bottom);
         let mem = CreateCompatibleDC(dc);
         let (bmp, kept) = SURFACE.with(|c| match c.get() {
-            Some((bmp, w, h)) if (w, h) == (cw, ch) => (bmp, true),
+            Some((bmp, w, h)) if (w, h) == (cw, full.bottom) => (bmp, true),
             _ => {
                 if let Some((old, ..)) = c.get() {
                     DeleteObject(old as _);
                 }
-                let bmp = CreateCompatibleBitmap(dc, cw, ch);
-                c.set(Some((bmp, cw, ch)));
+                let bmp = CreateCompatibleBitmap(dc, cw, full.bottom);
+                c.set(Some((bmp, cw, full.bottom)));
                 (bmp, false)
             }
         });
@@ -322,8 +326,17 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         let t = theme();
         // Oxid: the frosted desktop behind the window is the background, cards and the sidebar are drawn over it
         let glass = winrust_common::style::style().glass();
+        // the title bar's strip of the glass, kept while the content is drawn over the same surface
+        let mut strip: (HDC, HBITMAP, HGDIOBJ) = (null_mut(), null_mut(), null_mut());
         if glass {
-            winrust_common::glass::paint(hwnd, mem, rc);
+            winrust_common::glass::paint(hwnd, mem, full);
+            if tb > 0 && full.bottom > 0 {
+                let tdc = CreateCompatibleDC(dc);
+                let tbmp = CreateCompatibleBitmap(dc, cw.max(1), tb);
+                let told = SelectObject(tdc, tbmp);
+                BitBlt(tdc, 0, 0, cw, tb, mem, 0, 0, SRCCOPY);
+                strip = (tdc, tbmp, told);
+            }
         }
         let card_on = |r: RECT, color: u32, d: i32| {
             if glass {
@@ -793,7 +806,22 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
             }
         });
-        BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+        // the content at its place below the bar, then the bar over the top (the glass strip in Oxid, else the caption colour)
+        BitBlt(dc, 0, tb, cw, ch, mem, 0, 0, SRCCOPY);
+        if tb > 0 {
+            let mut fonts = [0isize; 6];
+            APP.with_borrow(|a| fonts = a.fonts);
+            let (tdc, tbmp, told) = strip;
+            if !tdc.is_null() {
+                titlebar::paint(hwnd, tdc, cw, tb, &t, fonts, true);
+                BitBlt(dc, 0, 0, cw, tb, tdc, 0, 0, SRCCOPY);
+                SelectObject(tdc, told);
+                DeleteObject(tbmp as _);
+                DeleteDC(tdc);
+            } else {
+                titlebar::paint(hwnd, dc, cw, tb, &t, fonts, false);
+            }
+        }
         SelectObject(mem, old);
         DeleteDC(mem);
         EndPaint(hwnd, &ps);

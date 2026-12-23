@@ -65,8 +65,7 @@ pub(super) fn thumb_pos(code: i32, track: Option<i32>, low: u16, pos: i32, max: 
 /// Call it outside every borrow of APP: showing or hiding the bar changes the client width and sends WM_SIZE before it returns.
 pub(super) unsafe fn sync(hwnd: HWND) {
     unsafe {
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
+        let mut rc = content_rect(hwnd);
         if IsIconic(hwnd) != 0 || rc.right <= 0 || rc.bottom <= 0 {
             return; // nothing on screen to measure: the bar and the position wait for the window to come back
         }
@@ -77,7 +76,7 @@ pub(super) unsafe fn sync(hwnd: HWND) {
         let need = APP.with_borrow(|a| needs_bar(a, full, rc.bottom));
         if need != shown {
             ShowScrollBar(hwnd, SB_VERT, i32::from(need));
-            GetClientRect(hwnd, &mut rc); // the width the view has now
+            rc = content_rect(hwnd); // the width the view has now
         }
         let info = APP.with_borrow_mut(|a| fit(a, rc.right, rc.bottom));
         // an unchanged bar is not redrawn: this runs on every frame of an animation
@@ -96,8 +95,7 @@ pub(super) unsafe fn on_vscroll(hwnd: HWND, wp: WPARAM) -> LRESULT {
         // the 32-bit position: the 16 bits of wParam end at 65535 px, and a long Apps page goes further
         let mut si = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_TRACKPOS, ..Default::default() };
         let tracked = thumb && GetScrollInfo(hwnd, SB_VERT, &mut si) != 0;
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
+        let rc = content_rect(hwnd);
         let moved = APP.with_borrow_mut(|a| {
             let max = view_max(a, rc.right, rc.bottom);
             let track = thumb_pos(code, tracked.then_some(si.nTrackPos), (wp >> 16) as u16, a.scroll, max)?;

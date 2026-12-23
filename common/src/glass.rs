@@ -31,7 +31,7 @@ use windows_sys::Win32::{
         Gdi::{ClientToScreen, *},
     },
     System::LibraryLoader::{GetProcAddress, LoadLibraryExW},
-    UI::WindowsAndMessaging::{GetClientRect, IsWindow, SetWindowDisplayAffinity},
+    UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetClientRect, IsWindow, SetWindowDisplayAffinity},
 };
 
 // ---- capture: DXGI Desktop Duplication ----
@@ -395,6 +395,8 @@ struct Entry {
     h: i32,
     px: Vec<u32>,
     stale: bool,
+    hwnd: isize,
+    top: isize, // the top-level window (hidden from captures while its backdrop is copied)
 }
 
 thread_local! {
@@ -403,10 +405,13 @@ thread_local! {
 
 /// The backdrop of `hwnd` changed (the window moved, came to the front, the desktop behind it changed): the next
 /// `paint` copies the screen again.
+/// `hwnd` may be the painted window itself or its top-level window (a child pane of an app whose whole window moved).
 pub fn refresh(hwnd: HWND) {
     CACHE.with_borrow_mut(|c| {
-        if let Some(e) = c.get_mut(&(hwnd as isize)) {
-            e.stale = true;
+        for e in c.values_mut() {
+            if e.hwnd == hwnd as isize || e.top == hwnd as isize {
+                e.stale = true;
+            }
         }
     });
 }
@@ -422,7 +427,11 @@ pub unsafe fn paint(hwnd: HWND, dc: HDC, r: RECT) {
         if cache.len() > 8 {
             cache.retain(|&k, _| unsafe { IsWindow(k as HWND) != 0 });
         }
+        let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let top = if top.is_null() { hwnd } else { top };
         let e = cache.entry(hwnd as isize).or_default();
+        e.hwnd = hwnd as isize;
+        e.top = top as isize;
         if e.stale || e.w != w || e.h != h || e.px.len() != (w * h) as usize {
             e.w = w;
             e.h = h;
@@ -443,15 +452,17 @@ fn frosted(hwnd: HWND, w: i32, h: i32) -> Option<Vec<u32>> {
     let mut cr: RECT = unsafe { std::mem::zeroed() };
     unsafe { GetClientRect(hwnd, &mut cr) };
     unsafe { ClientToScreen(hwnd, &mut origin) };
-    // the window must not be in the copy of what is behind it (screenshots and screen sharing still show it)
-    unsafe { SetWindowDisplayAffinity(hwnd, 0x11) };
+    // the top-level window must not be in the copy of what is behind it (screenshots and screen sharing still show it)
+    let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let top = if top.is_null() { hwnd } else { top };
+    unsafe { SetWindowDisplayAffinity(top, 0x11) };
     unsafe { DwmFlush() };
     fresh();
     let mut px = capture(origin.x, origin.y, w, h);
     if px.is_none() {
         px = Some(unsafe { grab_gdi(origin.x, origin.y, w, h) });
     }
-    unsafe { SetWindowDisplayAffinity(hwnd, 0) };
+    unsafe { SetWindowDisplayAffinity(top, 0) };
     let src = px?;
     Some(frost(&src, w as usize, h as usize))
 }

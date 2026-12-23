@@ -245,8 +245,7 @@ pub(super) unsafe fn release_tile(hwnd: HWND, lp: LPARAM) {
             f.release();
             i
         }) else { return };
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
+        let rc = content_rect(hwnd);
         if tile_under(rc.right, (lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32) == Some(i) {
             open_tile(hwnd, i);
         }
@@ -289,11 +288,10 @@ pub(super) unsafe fn toggle_layout(hwnd: HWND, go_home_on_grid: bool) {
         } else {
             let search = GetDlgItem(hwnd, APP_SEARCH);
             if !search.is_null() {
-                let mut rc: RECT = std::mem::zeroed();
-                GetClientRect(hwnd, &mut rc);
+                let rc = content_rect(hwnd);
                 let dpi = APP.with_borrow(|a| a.dpi);
                 let (_, e) = search_rect(rc.right, dpi);
-                MoveWindow(search, e.left, e.top, e.right - e.left, e.bottom - e.top, 1);
+                MoveWindow(search, e.left, e.top + titlebar::height(), e.right - e.left, e.bottom - e.top, 1);
             }
             clamp_scroll(hwnd, 0);
         }
@@ -536,15 +534,12 @@ pub(super) fn view_max(a: &App, cw: i32, ch: i32) -> i32 {
     }
 }
 
-pub(super) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
-    unsafe {
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
-        APP.with_borrow_mut(|a| {
-            a.scroll = (a.scroll + by).clamp(0, view_max(a, rc.right, rc.bottom));
-            a.nav_scroll = a.nav_scroll.clamp(0, nav_max_scroll(a.pages.len(), rc.bottom * 96 / a.dpi.max(1)));
-        });
-    }
+pub(super) fn clamp_scroll(hwnd: HWND, by: i32) {
+    let rc = content_rect(hwnd);
+    APP.with_borrow_mut(|a| {
+        a.scroll = (a.scroll + by).clamp(0, view_max(a, rc.right, rc.bottom));
+        a.nav_scroll = a.nav_scroll.clamp(0, nav_max_scroll(a.pages.len(), rc.bottom * 96 / a.dpi.max(1)));
+    });
 }
 
 /// Opens Windows' native font picker pre-seeded with `current` and returns the selected family name.
