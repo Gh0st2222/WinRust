@@ -1495,9 +1495,13 @@ pub fn frame_ink(surface: u32, line: u32) -> (u32, u32) {
         (surface, line)
     }
 }
-/// The frame of every window: immersive dark caption, corner preference, border and caption colours, and the Oxid style's
-/// frosted glass behind the surface, all from the current style (older Windows ignores the calls and keeps its own frame;
-/// surface colour pass it as 'caption'; 'border' overrides the style's border colour the same way.
+/// The frame of every window: immersive dark caption, corner preference, border and caption colours, all from the
+/// current style (older Windows ignores the calls and keeps its own frame). `caption` overrides the style's caption
+/// colour (the colour the app paints its own title bar in); `border` overrides the style's border colour the same way.
+///
+/// No acrylic glass goes behind the window: the apps paint their client area opaquely with GDI, and
+/// ACCENT_ENABLE_ACRYLICBLURBEHIND on such a window makes DWM blend the whole surface with the blur, so on screen the
+/// window turns see-through (GDI and PrintWindow captures still show the painted surface, hiding the breakage).
 ///
 /// # Safety
 /// `hwnd` must be a valid, live window handle for the duration of this call.
@@ -1525,17 +1529,6 @@ pub unsafe fn apply_frame(hwnd: windows_sys::Win32::Foundation::HWND, caption: O
     // the caption; on Oxid it takes a tint of the accent so the top bar reads as part of the frosted frame
     set(35, caption.unwrap_or(if s.glass() { mix(p.bg, p.accent, 0.14) } else { p.bg }));
     set(36, p.text); // the caption text
-    if s.glass() {
-        // the Oxid style puts its frosted glass behind every window, tinted with the surface colour; the
-        // liquid setting takes it off again
-        unsafe {
-            if glass_cfg().liquid {
-                set_glass(hwnd, p.bg, Some((glass_cfg().tint as u32 * 255 / 100).min(255) as u8));
-            } else {
-                set_glass(hwnd, 0, None);
-            }
-        }
-    }
     round == 0 // false on older Windows, where the app draws its own border instead
 }
 /// The icon font: Segoe Fluent Icons (Windows 11, same code points) or Segoe MDL2 Assets.
