@@ -262,6 +262,7 @@ fn main() {
         fonts: RefCell::new(Fonts::new(scale, winrust_common::style::sans_face())),
         scale,
         edit_brush: Cell::new(0),
+        run_brush: Cell::new(0),
         search_rect: Cell::new(R::new(0, 0, 0, 0)),
         run_rect: Cell::new(R::new(0, 0, 0, 0)),
         last_tick: Cell::new(Instant::now()),
@@ -370,11 +371,13 @@ fn main() {
                 Some(0)
             }
             WM_CTLCOLOREDIT => unsafe {
-                // поле поиска: цвета как у плашки в шапке
+                // flat fields: the colour of the pill each one lies on (the search field in the header, the run field on its panel)
                 let th = a.ui.borrow().th;
+                let run = a.run_input.handle.hwnd().is_some_and(|h| h as isize == l);
+                let bg = if run { th.bg } else { th.panel };
                 winapi::um::wingdi::SetTextColor(w as _, th.text.c());
-                winapi::um::wingdi::SetBkColor(w as _, th.panel.c());
-                Some(a.edit_brush.get())
+                winapi::um::wingdi::SetBkColor(w as _, bg.c());
+                Some(if run { a.run_brush.get() } else { a.edit_brush.get() })
             },
             m if m == winrust_common::shortcuts::msg() => {
                 winrust_common::shortcuts::reload();

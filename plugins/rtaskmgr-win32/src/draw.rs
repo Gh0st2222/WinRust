@@ -111,9 +111,17 @@ impl App {
         g.fill(lay.band, th.bg);
         g.text(lay.title, page_title(ui.page), Font::Title, th.text);
         if ui.page_has_search() {
-            g.round(lay.search, g.px(5.0), Some(th.panel), Some(th.border));
-            g.hline(lay.search.l + g.px(5.0), lay.search.r - g.px(5.0), lay.search.b - 1, th.accent.lerp(th.panel, 0.4));
-            g.glyph(R::new(lay.search.r - g.px(32.0), lay.search.t, lay.search.r - g.px(4.0), lay.search.b), '\u{E721}', th.dim, true);
+            if th.rust {
+                // the WinRust search field, as in the other WinRust apps: a card pill, the magnifier inside on the
+                // left, the accent bar under it; no outline (the text field itself has no frame)
+                g.round(lay.search, g.px(12.0), Some(th.panel), None);
+                g.glyph(R::new(lay.search.l + g.px(8.0), lay.search.t, lay.search.l + g.px(32.0), lay.search.b), '\u{E721}', th.dim, true);
+                g.fill(R::new(lay.search.l + g.px(8.0), lay.search.b - g.px(2.0), lay.search.r - g.px(8.0), lay.search.b), th.accent);
+            } else {
+                g.round(lay.search, g.px(5.0), Some(th.panel), Some(th.border));
+                g.hline(lay.search.l + g.px(5.0), lay.search.r - g.px(5.0), lay.search.b - 1, th.accent.lerp(th.panel, 0.4));
+                g.glyph(R::new(lay.search.r - g.px(32.0), lay.search.t, lay.search.r - g.px(4.0), lay.search.b), '\u{E721}', th.dim, true);
+            }
         }
         for (r, btn, label, glyph) in &lay.buttons {
             let enabled = self.btn_enabled(ui, d, *btn);
@@ -484,8 +492,12 @@ impl App {
         g.round(p, g.px(8.0), Some(th.panel), Some(th.dim.lerp(th.bg, 0.25)));
         g.text(R::new(p.l + g.px(24.0), p.t + g.px(16.0), p.r - g.px(24.0), p.t + g.px(42.0)), t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务", es: "Ejecutar nueva tarea", de: "Neuen Task ausführen", fr: "Exécuter une nouvelle tâche", tr: "Yeni görev çalıştır", tw: "執行新工作", uk: "Запустити нове завдання"), Font::Semibold, th.text);
         g.text_right(lay.run_label, t!("Открыть:", "Open:", ja: "開く:", pt: "Abrir:", zh: "打开:", tw: "開啟：", uk: "Відкрити:"), Font::Ui, th.text);
-        // рамка поля ввода: сам контрол лежит поверх неё (place_run_input)
-        g.round(lay.run_input, g.px(5.0), Some(th.bg), Some(th.border));
+        // the field's pill: the flat text field lies on it (place_run_input)
+        if th.rust {
+            g.round(lay.run_input, g.px(12.0), Some(th.bg), None);
+        } else {
+            g.round(lay.run_input, g.px(5.0), Some(th.bg), Some(th.border));
+        }
         let hint = R::new(lay.run_input.l, lay.run_input.b + g.px(6.0), p.r - g.px(24.0), lay.run_input.b + g.px(28.0));
         g.text(hint, t!("Имя программы, папки, документа или веб-адреса", "A program, folder, document or web address", ja: "プログラム、フォルダー、ドキュメント、または Web アドレス", pt: "Um programa, pasta, documento ou endereço web", zh: "程序、文件夹、文档或网址", tw: "程式、資料夾、檔案或網址", uk: "Ім'я програми, теки, документа або вебадреси"), Font::Small, th.dim);
         let buttons = [

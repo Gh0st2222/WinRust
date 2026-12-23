@@ -3,7 +3,7 @@
 use super::*;
 use winrust_common::{t, tf};
 use windows_sys::Win32::Graphics::Gdi::{DrawTextW, DT_LEFT, DT_SINGLELINE, DT_VCENTER};
-use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, WS_BORDER, WS_CHILD, WS_VISIBLE, GetWindowTextW, GetWindowTextLengthW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, WS_CHILD, WS_VISIBLE, GetWindowTextW, GetWindowTextLengthW};
 
 const IW: i32 = 520;
 const IH: i32 = 460;
@@ -59,10 +59,11 @@ pub unsafe fn open(main: HWND) {
     if hw.is_null() { return; }
     ss(|s| *s = St { hwnd: hw as isize, _main: main as isize, scale: sc, typ: 0, ..Default::default() });
     let p = |v: i32| (v as f32 * sc).round() as i32;
-    let et = CreateWindowExW(0, wide("EDIT").as_ptr(), null(), (WS_CHILD | WS_VISIBLE | WS_BORDER) | ES_AUTOVSCROLL as u32,
+    // flat fields: no WS_BORDER and no style frame; paint() draws a rounded card behind each (the other WinRust apps)
+    let et = CreateWindowExW(0, wide("EDIT").as_ptr(), null(), (WS_CHILD | WS_VISIBLE) | ES_AUTOVSCROLL as u32,
         p(24), p(150), p(IW - 48), p(28), hw, null_mut(), GetModuleHandleW(null()), null());
     EDIT_TITLE.store(et as isize, std::sync::atomic::Ordering::Relaxed);
-    let ed = CreateWindowExW(0, wide("EDIT").as_ptr(), null(), (WS_CHILD | WS_VISIBLE | WS_BORDER) | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+    let ed = CreateWindowExW(0, wide("EDIT").as_ptr(), null(), (WS_CHILD | WS_VISIBLE) | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
         p(24), p(190), p(IW - 48), p(160), hw, null_mut(), GetModuleHandleW(null()), null());
     EDIT_DESC.store(ed as isize, std::sync::atomic::Ordering::Relaxed);
     restyle(hw);
@@ -195,6 +196,14 @@ unsafe fn paint(h: HWND) {
     }
     draw_text(dc, t!("Название", "Title", ja: "タイトル", pt: "Título", zh: "标题", cs: "Název", es: "Título", de: "Titel", fr: "Titre", tr: "Başlık", tw: "標題", ko: "제목", uk: "Назва"), p(24), p(132), dim, 11, 400, sc);
     draw_text(dc, t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述", cs: "Popis", es: "Descripción", de: "Beschreibung", fr: "Description", tr: "Açıklama", tw: "描述", ko: "설명", uk: "Опис"), p(24), p(172), dim, 11, 400, sc);
+    // the fields' cards: colour of the edit background (WM_CTLCOLOREDIT), rounded; the fields themselves have no frame
+    for (x, y, w, h, rad) in [(p(24), p(150), p(IW - 48), p(28), 12), (p(24), p(190), p(IW - 48), p(160), 8)] {
+        let rgn = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, p(rad) * 2, p(rad) * 2);
+        let br = CreateSolidBrush(rgb(c_menu_bg()));
+        FillRgn(dc, rgn, br);
+        DeleteObject(br as _);
+        DeleteObject(rgn as _);
+    }
     let sb = (p(24), p(370), p(160), p(402));
     let br = CreateSolidBrush(rgb(acc)); let rr = RECT { left: sb.0, top: sb.1, right: sb.2, bottom: sb.3 }; FillRect(dc, &rr, br); DeleteObject(br);
     draw_text(dc, t!("Отправить", "Submit", ja: "送信", pt: "Enviar", zh: "提交", cs: "Odeslat", es: "Enviar", de: "Absenden", fr: "Envoyer", tr: "Gönder", tw: "送出", ko: "제출", uk: "Надіслати"), sb.0 + p(8), sb.1 + p(6), c_on_accent(), 12, 700, sc);

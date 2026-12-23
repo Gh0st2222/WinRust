@@ -188,6 +188,7 @@ pub struct App {
     pub fonts: RefCell<Fonts>,
     pub scale: f64,
     pub edit_brush: Cell<isize>,
+    pub run_brush: Cell<isize>,
     pub search_rect: Cell<R>,
     pub run_rect: Cell<R>,
     pub last_tick: Cell<Instant>,
@@ -197,6 +198,37 @@ fn layout_log_path() -> Option<&'static std::ffi::OsString> {
     static P: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
     // only for autotests, and never elevated: the variable names a file to overwrite
     P.get_or_init(|| std::env::var_os("RTASKMGR_LAYOUT_LOG").filter(|_| !sys::is_admin())).as_ref()
+}
+
+/// The text fields' subclass, installed over nwg's TextInput handler: that one shifts the client area and paints
+/// padding strips in the non-client area (to center the text of a bordered field). The fields are flat, so there is no
+/// non-client area at all: the client is the whole field. These two messages are answered here, before nwg's handler.
+unsafe extern "system" fn field_proc(h: HWND, msg: u32, wp: usize, lp: isize, _: usize, _: usize) -> isize {
+    match msg {
+        WM_NCCALCSIZE => 0,
+        WM_NCPAINT => 0,
+        WM_SIZE => {
+            let r = unsafe { winapi::um::commctrl::DefSubclassProc(h, msg, wp, lp) };
+            unsafe { inset_region(h) };
+            r
+        }
+        _ => unsafe { winapi::um::commctrl::DefSubclassProc(h, msg, wp, lp) },
+    }
+}
+
+/// Cuts the outer pixel ring off a flat text field: the native EDIT draws a 1px frame on the edge of its client
+/// area even without WS_BORDER; with the ring clipped out the pill drawn by the window shows through instead.
+unsafe fn inset_region(h: HWND) {
+    let mut rc: winapi::shared::windef::RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetClientRect(h, &mut rc) } == 0 {
+        return;
+    }
+    let (w, ht) = (rc.right - rc.left, rc.bottom - rc.top);
+    if w < 4 || ht < 4 {
+        return;
+    }
+    let rgn = unsafe { winapi::um::wingdi::CreateRectRgn(1, 1, w - 1, ht - 1) };
+    unsafe { SetWindowRgn(h, rgn, 1) };
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -439,8 +471,14 @@ impl App {
         if self.search_rect.get() != r || self.search.visible() != show {
             self.search_rect.set(r);
             let lg = |v: i32| (v as f64 / s).round() as i32;
-            self.search.set_position(lg(r.l) + 10, lg(r.t) + 7);
-            self.search.set_size((lg(r.w()) - 44).max(40) as u32, 20);
+            if ui.th.rust {
+                // WinRust search field: the magnifier sits inside the pill on the left, the text starts after it
+                self.search.set_position(lg(r.l) + 34, lg(r.t) + 4);
+                self.search.set_size((lg(r.w()) - 44).max(40) as u32, (lg(r.h()) - 8).max(16) as u32);
+            } else {
+                self.search.set_position(lg(r.l) + 10, lg(r.t) + 7);
+                self.search.set_size((lg(r.w()) - 44).max(40) as u32, 20);
+            }
             self.search.set_visible(show);
         }
     }
@@ -1734,7 +1772,18 @@ impl App {
         let fonts = Fonts::new(self.scale, face);
         let input_font = fonts.get(Font::Search) as usize;
         for h in [self.search.handle.hwnd(), self.run_input.handle.hwnd()].into_iter().flatten() {
-            unsafe { SendMessageW(h, WM_SETFONT, input_font, 1) };
+            unsafe {
+                SendMessageW(h, WM_SETFONT, input_font, 1);
+                // nwg gives every text field WS_BORDER: that native frame was the box inside the drawn search pill.
+                // The fields are flat (no border, no style frame); the window draws the pill around them.
+                let st = GetWindowLongPtrW(h, GWL_STYLE) & !(WS_BORDER as isize);
+                SetWindowLongPtrW(h, GWL_STYLE, st);
+                SetWindowPos(h, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                // nwg's TextInput keeps its own non-client handler (it centers the text with padding strips):
+                // installed over it, this makes the client the whole field, so no strip and no frame is left
+                winapi::um::commctrl::SetWindowSubclass(h, Some(field_proc), 0x51, 0);
+                inset_region(h);
+            }
         }
         *self.fonts.borrow_mut() = fonts;
         self.ui.borrow_mut().th = th;
@@ -1743,6 +1792,10 @@ impl App {
         }
         unsafe {
             let old = self.edit_brush.replace(winapi::um::wingdi::CreateSolidBrush(th.panel.c()) as isize);
+            if old != 0 {
+                winapi::um::wingdi::DeleteObject(old as _);
+            }
+            let old = self.run_brush.replace(winapi::um::wingdi::CreateSolidBrush(th.bg.c()) as isize);
             if old != 0 {
                 winapi::um::wingdi::DeleteObject(old as _);
             }

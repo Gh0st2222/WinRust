@@ -76,12 +76,34 @@ unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize) -> isize 
             let mut r = RECT::default();
             GetClientRect(h,&mut r);
             FillRect(wp as _, &r,v.surface);
+            // the text fields have no frame: a rounded card sits behind each (the fields are painted over it)
+            let card=CreateSolidBrush(pal().hover);
+            for id in [LOCATION, QUERY, NAME] {
+                let c=GetDlgItem(h,id);
+                if c.is_null() { continue; }
+                let mut rc=RECT::default(); GetWindowRect(c,&mut rc);
+                let mut pt=POINT{x:rc.left,y:rc.top};
+                ScreenToClient(h,&mut pt);
+                let (x,y,w,hgt)=(pt.x-v.px(6),pt.y-v.px(4),rc.right-rc.left+v.px(12),rc.bottom-rc.top+v.px(8));
+                let rad=if style().square() {0} else {v.px(10)};
+                let rgn=CreateRoundRectRgn(x,y,x+w+1,y+hgt+1,rad*2,rad*2);
+                FillRgn(wp as _,rgn,card);
+                DeleteObject(rgn as _);
+            }
+            DeleteObject(card as _);
             return 1;
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+        WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX => {
             SetTextColor(wp as _, if GetDlgCtrlID(lp as _) == STATUS { pal().dim } else { pal().text });
             SetBkColor(wp as _, pal().bg);
             return v.surface as _;
+        }
+        WM_CTLCOLOREDIT => {
+            // flat text fields: their own background is the card colour painted behind them
+            SetTextColor(wp as _, pal().text);
+            SetBkColor(wp as _, pal().hover);
+            SetDCBrushColor(wp as _, pal().hover);
+            return GetStockObject(DC_BRUSH) as _;
         }
         WM_DRAWITEM if lp != 0 => { paint::draw(v, &*(lp as *const DRAWITEMSTRUCT)); return 1; }
         WM_GETMINMAXINFO if lp != 0 => {
@@ -125,7 +147,7 @@ unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
     let button = WS_TABSTOP | BS_OWNERDRAW as u32;
     add(BACK,"BUTTON","←",button);
     add(UP,"BUTTON","↑",button);
-    let edit = WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL as u32;
+    let edit = WS_TABSTOP|ES_AUTOHSCROLL as u32;
     let search=t!("Поиск","Search",ja:"検索",pt:"Pesquisar",zh:"搜索",tw:"搜尋", uk: "Пошук");
     let filename=t!("Имя файла","File name",ja:"ファイル名",pt:"Nome do arquivo",zh:"文件名",tw:"檔案名稱", uk: "Ім'я файлу");
     add(LOCATION,"EDIT","",edit);
