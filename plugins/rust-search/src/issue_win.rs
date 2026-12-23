@@ -2,7 +2,7 @@
 //! GitHub issue (or the security advisory page) in the browser. Drawn in the WinRust style.
 use super::*;
 use winrust_common::{t, tf};
-use windows_sys::Win32::Graphics::Gdi::{DrawTextW, DT_LEFT, DT_SINGLELINE, DT_VCENTER};
+use windows_sys::Win32::Graphics::Gdi::{DrawTextW, DT_LEFT, DT_SINGLELINE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, WS_CHILD, WS_VISIBLE, GetWindowTextW, GetWindowTextLengthW};
 
 const IW: i32 = 520;
@@ -192,7 +192,7 @@ unsafe fn paint(h: HWND) {
         let fillc = if typ == i { acc } else { c_menu_bg() };
         let br = CreateSolidBrush(rgb(fillc)); let rr = RECT { left: l, top: t_, right: r, bottom: b }; FillRect(dc, &rr, br); DeleteObject(br);
         let fg = if typ == i { c_on_accent() } else { txt };
-        draw_text(dc, types[i as usize], l + p(8), t_ + p(6), fg, 12, 600, sc);
+        draw_text(dc, types[i as usize], l + p(8), t_ + p(10), fg, 12, 600, sc);
     }
     draw_text(dc, t!("Название", "Title", ja: "タイトル", pt: "Título", zh: "标题", cs: "Název", es: "Título", de: "Titel", fr: "Titre", tr: "Başlık", tw: "標題", ko: "제목", uk: "Назва"), p(24), p(132), dim, 11, 400, sc);
     draw_text(dc, t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述", cs: "Popis", es: "Descripción", de: "Beschreibung", fr: "Description", tr: "Açıklama", tw: "描述", ko: "설명", uk: "Опис"), p(24), p(172), dim, 11, 400, sc);
@@ -206,7 +206,7 @@ unsafe fn paint(h: HWND) {
     }
     let sb = (p(24), p(370), p(160), p(402));
     let br = CreateSolidBrush(rgb(acc)); let rr = RECT { left: sb.0, top: sb.1, right: sb.2, bottom: sb.3 }; FillRect(dc, &rr, br); DeleteObject(br);
-    draw_text(dc, t!("Отправить", "Submit", ja: "送信", pt: "Enviar", zh: "提交", cs: "Odeslat", es: "Enviar", de: "Absenden", fr: "Envoyer", tr: "Gönder", tw: "送出", ko: "제출", uk: "Надіслати"), sb.0 + p(8), sb.1 + p(6), c_on_accent(), 12, 700, sc);
+    draw_text(dc, t!("Отправить", "Submit", ja: "送信", pt: "Enviar", zh: "提交", cs: "Odeslat", es: "Enviar", de: "Absenden", fr: "Envoyer", tr: "Gönder", tw: "送出", ko: "제출", uk: "Надіслати"), sb.0 + p(8), sb.1 + p(10), c_on_accent(), 12, 700, sc);
     draw_text(dc, t!("Откроет GitHub в браузере. WinRust ничего не публикует за вас.", "Opens GitHub in your browser. WinRust never posts for you.", ja: "ブラウザーで GitHub を開きます。WinRust が代わりに投稿することはありません。", pt: "Abre o GitHub no navegador. A WinRust nunca publica por você.", zh: "在浏览器中打开 GitHub。WinRust 不会代你发布。", cs: "Otevře GitHub v prohlížeči. WinRust za vás nic nezveřejňuje.", es: "Abre GitHub en tu navegador. WinRust nunca publica por ti.", de: "Öffnet GitHub im Browser. WinRust veröffentlicht nie für dich.", fr: "Ouvre GitHub dans votre navigateur. WinRust ne publie jamais à votre place.", tr: "GitHub’ı tarayıcınızda açar. WinRust sizin adınıza hiçbir şey yayınlamaz.", tw: "在瀏覽器中開啟 GitHub。WinRust 不會代你發布。", ko: "브라우저에서 GitHub를 엽니다. WinRust는 대신 게시하지 않습니다.", uk: "Відкриє GitHub у браузері. WinRust ніколи не публікує за вас."), p(24), p(410), dim, 10, 400, sc);
     BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
@@ -221,7 +221,8 @@ unsafe fn draw_text(dc: HDC, s: &str, x: i32, y: i32, fg: Rgb, size: i32, weight
     SetTextColor(dc, rgb(fg));
     SetBkMode(dc, 1); // TRANSPARENT
     let mut r = RECT { left: x, top: y, right: x + 400, bottom: y + 40 };
-    DrawTextW(dc, wide(s).as_ptr(), -1, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    // top-aligned at the given y: centred in the 40 px box the text sat 13 px too low and went under the fields
+    DrawTextW(dc, wide(s).as_ptr(), -1, &mut r, DT_LEFT | DT_SINGLELINE);
     SelectObject(dc, of);
     DeleteObject(f);
 }
