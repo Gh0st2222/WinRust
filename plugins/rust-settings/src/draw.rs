@@ -2,8 +2,8 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+use std::cell::Cell;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
-use windows_sys::Win32::UI::Controls::SetWindowTheme;
 use winrust_common::style::{Style, on_accent};
 
 /// `a` -> `b` by `t` (0..1), per channel.
@@ -33,35 +33,69 @@ pub(super) unsafe fn shape(dc: HDC, r: RECT, color: u32, d: i32) {
             DeleteObject(b as _);
             return;
         }
-        let mut g = null_mut();
-        if GdipCreateFromHDC(dc, &mut g) != Ok {
-            return;
-        }
-        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
         let (x, y, w, h) = (r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
         let d = (d as f32).min(w).min(h);
-        let mut path = null_mut();
-        GdipCreatePath(FillModeAlternate, &mut path);
-        GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-        GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-        GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-        GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
-        GdipClosePathFigure(path);
-        let mut br = null_mut();
-        GdipCreateSolidFill(0xFF00_0000 | (color & 255) << 16 | (color >> 8 & 255) << 8 | (color >> 16 & 255), &mut br);
-        GdipFillPath(g, br as *mut GpBrush, path);
-        GdipDeleteBrush(br as *mut GpBrush);
-        GdipDeletePath(path);
-        GdipDeleteGraphics(g);
+        home::with_canvas(dc, |g| {
+            let mut path = null_mut();
+            GdipCreatePath(FillModeAlternate, &mut path);
+            GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+            GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+            GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+            GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+            GdipClosePathFigure(path);
+            let mut br = null_mut();
+            GdipCreateSolidFill(0xFF00_0000 | (color & 255) << 16 | (color >> 8 & 255) << 8 | (color >> 16 & 255), &mut br);
+            GdipFillPath(g, br as *mut GpBrush, path);
+            GdipDeleteBrush(br as *mut GpBrush);
+            GdipDeletePath(path);
+        });
     }
 }
 
-pub(super) unsafe fn text(dc: HDC, font: isize, s: &str, r: RECT, color: u32, flags: u32) {
+thread_local! {
+    /// Text queued by `text` in this paint: the string, its box, the clip at the time, colour, DrawText flags, font.
+    static TEXT_Q: RefCell<Vec<(String, RECT, RECT, u32, u32, isize)>> = const { RefCell::new(Vec::new()) };
+    /// The clip rectangle for text queued from now on (the content, or the rows under the title while they scroll).
+    static TEXT_CLIP: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) };
+}
+
+/// Sets the clip for text `text` queues from now on (the rows rely on it: DirectWrite is not clipped by GDI's clip region).
+pub(super) fn set_text_clip(r: RECT) {
+    TEXT_CLIP.with(|c| c.set(r));
+}
+
+/// Queues `s` in `font` into `r`: drawn by the next `flush_text` in one DirectWrite pass with the other queued strings (a
+/// DirectWrite call per string cost about a millisecond, dozens of them made a frame slow).
+pub(super) unsafe fn text(_dc: HDC, font: isize, s: &str, r: RECT, color: u32, flags: u32) {
+    if s.is_empty() || r.right <= r.left || r.bottom <= r.top {
+        return;
+    }
+    let clip = TEXT_CLIP.with(|c| c.get());
+    TEXT_Q.with_borrow_mut(|q| q.push((s.to_string(), r, clip, color, flags, font)));
+}
+
+/// Draws the queued text onto `dc` in one DirectWrite pass; GDI when DirectWrite is not available.
+pub(super) unsafe fn flush_text(dc: HDC) {
     unsafe {
-        SelectObject(dc, font as _);
-        SetBkMode(dc, TRANSPARENT as _);
-        winrust_common::dwrite::draw_text(dc, s, r, color, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        let q = TEXT_Q.with_borrow_mut(std::mem::take);
+        if q.is_empty() {
+            return;
+        }
+        let extra = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+        let runs: Vec<winrust_common::dwrite::TextRun> = q
+            .iter()
+            .map(|(s, r, clip, color, flags, font)| winrust_common::dwrite::TextRun { text: s, rect: *r, clip: *clip, color: *color, flags: *flags | extra, font: *font })
+            .collect();
+        if !winrust_common::dwrite::draw_text_runs(dc, &runs) {
+            for (s, r, _, color, flags, font) in &q {
+                SelectObject(dc, *font as _);
+                SetBkMode(dc, TRANSPARENT as _);
+                SetTextColor(dc, *color);
+                let w = wide(s);
+                let mut rr = *r;
+                DrawTextW(dc, w.as_ptr(), -1, &mut rr, *flags | extra);
+            }
+        }
     }
 }
 
@@ -157,9 +191,6 @@ pub(super) unsafe fn frame(hwnd: HWND) {
     // in Oxid the app draws the glass rim itself (glass::rim): DWM's flat ring is switched off
     let border = if winrust_common::style::style().glass() { 0xFFFF_FFFE } else { line };
     unsafe { winrust_common::style::apply_frame(hwnd, Some(cap), Some(border)) };
-    // the window's own scrollbar is drawn by Windows: dark theme for dark styles, it stays light otherwise
-    let sb = if winrust_common::style::style().light() { "Explorer" } else { "DarkMode_Explorer" };
-    unsafe { SetWindowTheme(hwnd, wide(sb).as_ptr(), std::ptr::null()) };
 }
 
 /// (Re)creates the fonts when the style's face (Segoe UI Variable / Consolas) differs from the one in use.
@@ -301,8 +332,6 @@ unsafe fn picture(dc: HDC, r: RECT, d: i32, source: (Option<std::path::PathBuf>,
 pub(super) unsafe fn paint(hwnd: HWND) {
     unsafe {
         refresh_fonts();
-        // before BeginPaint: showing or hiding the bar resizes the client area, and the picture is drawn at the new size
-        scrollbar::sync(hwnd);
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
         let mut full: RECT = std::mem::zeroed();
@@ -312,6 +341,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         let mut rc = full;
         rc.bottom = (rc.bottom - tb).max(0);
         let (cw, ch) = (rc.right, rc.bottom);
+        set_text_clip(rc);
         let mem = CreateCompatibleDC(dc);
         let (bmp, kept) = SURFACE.with(|c| match c.get() {
             Some((bmp, w, h)) if (w, h) == (cw, ch) => (bmp, true),
@@ -329,7 +359,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         // Oxid: the frosted desktop behind the window is the background, cards and the sidebar are drawn over it.
         // The glass is made for the whole client into a surface of its own; the content gets the part that lies
         // behind it (rows tb..), so the glass runs through the title bar and the body without a seam.
-        let glass = winrust_common::style::style().glass();
+        let glass = winrust_common::style::style().glass() && winrust_common::style::glass_cfg().liquid;
         let mut fdc: (HDC, HBITMAP, HGDIOBJ) = (null_mut(), null_mut(), null_mut());
         if glass && full.bottom > 0 {
             let fdc_ = CreateCompatibleDC(dc);
@@ -396,13 +426,17 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             // the band of the window that has to be drawn
             let band = match shift {
                 Some(d) => {
-                    BitBlt(mem, content_left, rows_top + (-d).max(0), cw - content_left, ch - rows_top - d.abs(), mem, content_left, rows_top + d.max(0), SRCCOPY);
+                    // the scrollbar's column is left out (its old thumb would travel with the rows) and filled again below
+                    BitBlt(mem, content_left, rows_top + (-d).max(0), cw - content_left - p(26), ch - rows_top - d.abs(), mem, content_left, rows_top + d.max(0), SRCCOPY);
                     if d > 0 { (ch - d, ch) } else { (rows_top, rows_top - d) }
                 }
                 None => (0, ch),
             };
             if cw > content_left && !glass {
                 shape(mem, RECT { left: content_left, top: band.0, right: cw, bottom: band.1 }, t.bg, 0);
+                if shift.is_some() && cw > p(26) {
+                    shape(mem, RECT { left: cw - p(26), top: rows_top, right: cw, bottom: ch }, t.bg, 0);
+                }
             }
             if shift.is_none() {
                 if cw > content_left {
@@ -450,8 +484,10 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             }
             }
             // rows scroll under the title: nothing is drawn above their top edge
+            let rows_clip = RECT { left: if list { side_w + 1 } else { 0 }, top: band.0.max(rows_top), right: cw, bottom: band.1 };
+            set_text_clip(rows_clip);
             let saved = SaveDC(mem);
-            IntersectClipRect(mem, if list { side_w + 1 } else { 0 }, band.0.max(rows_top), cw, band.1);
+            IntersectClipRect(mem, rows_clip.left, rows_clip.top, rows_clip.right, rows_clip.bottom);
             let top_row = (target / ROW_H) as usize;
             let n = pg.rows.len();
             let is_head = |i: usize| matches!(pg.rows.get(i), Some(Row::Header(_)));
@@ -475,6 +511,9 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         text(mem, section, &s.to_uppercase(), RECT { left: cl + p(16), top: r.bottom - p(30), right: cr, bottom: r.bottom - p(8) }, t.dim, DT_LEFT);
                     } else {
                         text(mem, section, s, RECT { left: cl + p(16), top: r.bottom - p(30), right: cr, bottom: r.bottom - p(8) }, t.dim, DT_LEFT);
+                    }
+                    if ap < 1.0 {
+                        flush_text(mem);
                     }
                     home::veil(mem, r, t.bg, 1.0 - ap, 0);
                     continue;
@@ -662,6 +701,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         let top = r.top - p(ROW_H * (*k % 2) as i32);
                         let sv = SaveDC(mem);
                         IntersectClipRect(mem, r.left, r.top, r.right, r.bottom);
+                        set_text_clip(r);
                         if matches!(row, Row::Swatches(_)) {
                             look::swatches(mem, RECT { top, ..r }, small, &t, a.dpi);
                         } else {
@@ -672,6 +712,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                             }
                         }
                         RestoreDC(mem, sv);
+                        set_text_clip(rows_clip);
                     }
                     Row::Arrange(k) => {
                         // the whole picture is drawn in every slot, clipped to it: scrolling shows the right part of it
@@ -679,6 +720,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         let bx = RECT { left: r.left + p(16), top: top + p(10), right: r.right - p(16), bottom: top + p(ROW_H * 4) - p(10) };
                         let sv = SaveDC(mem);
                         IntersectClipRect(mem, r.left, r.top, r.right, r.bottom);
+                        set_text_clip(r);
                         shape(mem, RECT { left: r.left, top, right: r.right, bottom: top + p(ROW_H * 4) }, t.card, 0);
                         let map = arr_map(&a.layout, bx);
                         let sel = display::selected_index();
@@ -699,6 +741,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                             }
                         }
                         RestoreDC(mem, sv);
+                        set_text_clip(rows_clip);
                     }
                     Row::Slider(label, src) => {
                         text(mem, body, label, inner, t.fg, DT_LEFT);
@@ -716,10 +759,16 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         text(mem, body, &pct, RECT { right: l - p(16), ..inner }, t.dim, DT_RIGHT);
                     }
                 }
+                if ap < 1.0 {
+                    flush_text(mem);
+                }
                 home::veil(mem, r, t.bg, 1.0 - ap, 0);
             }
             RestoreDC(mem, saved);
+            set_text_clip(rc);
+            flush_text(mem);
             }
+            flush_text(mem);
             // the floating bar at the bottom: a display change to confirm, a prompt, or a Wi-Fi message
             let (r, e) = bar(cw, ch, a.dpi);
             let rad = rd(14) * 2;
@@ -753,6 +802,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 shape(mem, RECT { left: r.left + p(18), top: cy - dot / 2, right: r.left + p(18) + dot, bottom: cy + dot / 2 }, if a.connecting.is_some() { t.accent } else { t.dim }, rd(dot));
                 text(mem, body, m, RECT { left: r.left + p(36), right: r.right - p(18), ..r }, t.fg, DT_LEFT);
             }
+            flush_text(mem);
             // the open drop-down list: unfolds away from its row, items fade in, the current value has a check mark
             if let (Some((pr, n, down)), Some(pk)) = (pick_geom(a, cw, ch), a.pick.as_ref()) {
                 let k = if winrust_common::motion::enabled() {
@@ -793,6 +843,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
                 RestoreDC(mem, saved);
             }
+            flush_text(mem);
             // the cube of the tile breaks apart over its page, or flies back together on the grid
             if !list {
                 if let Some((i, k, opening)) = home::FX.with_borrow_mut(|f| f.morph()) {
@@ -805,6 +856,27 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         home::shatter(mem, i, cx, cy, p(54) as f32 * (1.0 + 1.6 * apart), apart);
                     }
                 }
+            }
+            // the window's own scrollbar: a slim rounded thumb inside the right edge, over the glass, in the right margin
+            let mx = view_max(a, cw, ch);
+            if mx > 0 && ch > p(8) {
+                let cur = ((scroll as f64 * 96.0) / a.dpi.max(1) as f64).round() as i32;
+                let (top, bottom, ty, th) = scrollbar::geom(ch, a.dpi, cur, mx);
+                let hot = a.sb_hover || a.sb_drag.is_some() || scroll != p(target);
+                let tw = if hot { p(6) } else { p(4) };
+                let col = if glass {
+                    if hot { mix(t.fg, t.accent, 0.75) } else { mix(t.dim, t.accent, 0.55) }
+                } else if hot {
+                    mix(t.card, t.fg, 0.72)
+                } else {
+                    mix(t.card, t.fg, 0.38)
+                };
+                let x1 = scrollbar::edge(cw, a.dpi).max(1).min(cw);
+                let x0 = (x1 - tw).max(0);
+                if hot {
+                    home::veil(mem, RECT { left: x0, top, right: x1, bottom }, t.fg, 0.10, tw);
+                }
+                shape(mem, RECT { left: x0, top: ty, right: x1, bottom: (ty + th).min(ch) }, col, tw);
             }
         });
         // the content at its place below the bar, then the bar over the top (the glass itself in Oxid, else the
@@ -827,6 +899,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             DeleteObject(fbmp as _);
             DeleteDC(fdc_);
         }
+        home::end_canvas(mem);
         SelectObject(mem, old);
         DeleteDC(mem);
         EndPaint(hwnd, &ps);
@@ -917,6 +990,7 @@ unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32) {
                 }
             });
         }
+        flush_text(mem);
     }
 }
 
@@ -987,6 +1061,7 @@ unsafe fn paint_sidebar(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32) {
             }
         }
         RestoreDC(mem, saved);
+        flush_text(mem);
     }
 }
 

@@ -450,6 +450,13 @@ pub(super) fn pages() -> Vec<Page> {
             rows: {
                 let mut rows = vec![head(t!("Стиль WinRust", "WinRust style", ja: "WinRust のスタイル", pt: "Estilo WinRust", zh: "WinRust 风格", es: "Estilo WinRust", de: "WinRust-Stil", fr: "Style WinRust", tr: "WinRust stili", tw: "WinRust 風格", ko: "WinRust 스타일", uk: "Стиль WinRust"))];
                 rows.extend((0..look::GALLERY_SLOTS).map(Row::Styles));
+                if winrust_common::style::style().glass() {
+                    rows.extend([
+                        head(t!("Стекло Oxid", "Oxid glass", ja: "Oxid のガラス", pt: "Vidro Oxid", zh: "Oxid 玻璃", es: "Cristal Oxid", de: "Oxid-Glas", fr: "Verre Oxid", tr: "Oxid camı", tw: "Oxid 玻璃", uk: "Скло Oxid")),
+                        Row::Switch(t!("Матовое стекло", "Frosted glass", ja: "すりガラス", pt: "Vidro fosco", zh: "磨砂玻璃", es: "Cristal esmerilado", de: "Milchglas", fr: "Verre dépoli", tr: "Buzlu cam", tw: "霧面玻璃", uk: "Матове скло").into(), || Some(winrust_common::style::glass_cfg().liquid), Op::GlassFrost),
+                        Row::Switch(t!("Стекло в реальном времени", "Real-time glass", ja: "リアルタイム ガラス", pt: "Vidro em tempo real", zh: "实时玻璃", es: "Cristal en tiempo real", de: "Echtzeit-Glas", fr: "Verre en temps réel", tr: "Gerçek zamanlı cam", tw: "即時玻璃", uk: "Скло в реальному часі").into(), || Some(winrust_common::style::glass_cfg().live), Op::GlassLive),
+                    ]);
+                }
                 rows.push(head(t!("Свои цвета", "Your colors", ja: "カスタム カラー", pt: "Suas cores", zh: "自定义颜色", es: "Tus colores", de: "Eigene Farben", fr: "Vos couleurs", tr: "Renkleriniz", tw: "自訂色彩", ko: "사용자 색상", uk: "Власні кольори")));
                 rows.extend((0..2).map(Row::Swatches));
                 rows.push(Row::Item(t!("Вернуть цвета темы", "Back to the theme's colors", ja: "テーマの色に戻す", pt: "Voltar às cores do tema", zh: "恢复主题颜色", es: "Volver a los colores del tema", de: "Zurück zu den Farben des Designs", fr: "Rétablir les couleurs du thème", tr: "Temanın renklerine dön", tw: "還原為佈景主題色彩", ko: "테마 색상으로 되돌리기", uk: "Повернути кольори теми").into(), String::new(), Cmd::ResetColors));

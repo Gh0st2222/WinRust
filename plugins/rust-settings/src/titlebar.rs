@@ -87,6 +87,7 @@ pub(super) fn menu(hwnd: HWND, x: i32, y: i32) {
 /// (Oxid); otherwise the style's caption colour fills the bar.
 pub(super) unsafe fn paint(hwnd: HWND, dc: HDC, w: i32, h: i32, t: &Theme, fonts: [isize; 6], glass: bool) {
     unsafe {
+        set_text_clip(RECT { left: 0, top: 0, right: w, bottom: h });
         if !glass {
             // the caption colour Windows' own caption had: one surface with the sidebar, accent ring on Oxid
             let (cap, _) = winrust_common::style::frame_ink(t.side, t.sep);
@@ -129,6 +130,7 @@ pub(super) unsafe fn paint(hwnd: HWND, dc: HDC, w: i32, h: i32, t: &Theme, fonts
             };
             text(dc, gf as isize, glyph, rect, ink, DT_CENTER);
         }
+        flush_text(dc);
         DeleteObject(gf as _);
     }
 }

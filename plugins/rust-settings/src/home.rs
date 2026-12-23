@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::glyphs::{GLYPHS, Seg};
+use std::cell::Cell;
 use std::{collections::HashMap, time::Instant};
 use windows_sys::Win32::Graphics::GdiPlus::*;
 
@@ -415,17 +416,47 @@ unsafe fn alpha_attrs(alpha: f32) -> *mut GpImageAttributes {
     attrs
 }
 
-/// Runs `f` on a shared anti-aliased GDI+ canvas for `dc`, always releasing the graphics handle afterwards.
+thread_local! {
+    /// The GDI+ canvas of the DC being painted (DC, GpGraphics): creating one per shape cost 8 ms a frame.
+    static CANVAS: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
+}
+
+/// Releases the cached GDI+ canvas of `dc`; call it before the DC is deleted.
+pub(super) unsafe fn end_canvas(dc: HDC) {
+    CANVAS.with(|c| {
+        let (hdc, g) = c.replace((0, 0));
+        if hdc == dc as isize && g != 0 {
+            unsafe { GdipDeleteGraphics(g as *mut GpGraphics) };
+        }
+    });
+}
+
+/// Runs `f` on a shared anti-aliased GDI+ canvas for `dc`; the canvas is kept for the next call on the same DC (the
+/// paint creates one DC and reuses it for every shape, veil and icon; `end_canvas` releases it).
 pub(super) unsafe fn with_canvas(dc: HDC, f: impl FnOnce(*mut GpGraphics)) {
     unsafe {
-        let mut g = null_mut();
-        if GdipCreateFromHDC(dc, &mut g) != Ok || g.is_null() {
+        let g = CANVAS.with(|c| {
+            let (hdc, g) = c.get();
+            if hdc == dc as isize && g != 0 {
+                return g as *mut GpGraphics;
+            }
+            if g != 0 {
+                GdipDeleteGraphics(g as *mut GpGraphics);
+            }
+            let mut ng = null_mut();
+            if GdipCreateFromHDC(dc, &mut ng) != Ok || ng.is_null() {
+                c.set((0, 0));
+                return null_mut();
+            }
+            GdipSetSmoothingMode(ng, SmoothingModeAntiAlias);
+            GdipSetPixelOffsetMode(ng, PixelOffsetModeHalf);
+            c.set((dc as isize, ng as isize));
+            ng
+        });
+        if g.is_null() {
             return;
         }
-        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
         f(g);
-        GdipDeleteGraphics(g);
     }
 }
 

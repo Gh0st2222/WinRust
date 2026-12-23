@@ -150,6 +150,8 @@ enum Op {
     UiLang, // the language of every WinRust program
     SettingsLayout, // grid home vs left sidebar list
     Look(u8), // a setting of the WinRust bar, see look.rs
+    GlassFrost, // Oxid: frosted glass behind the windows on or off (glass.txt liquid)
+    GlassLive,  // Oxid: the glass follows the desktop in real time or only when a window moves (glass.txt live)
     WinRustAutoUpdate, // turns WinRust's scheduled auto-update on/off
     WinRustNotifyOnly, // switch between silent auto-install and notify-before-install
     LiveScreen, // which display the video rows below act on
@@ -250,6 +252,8 @@ struct App {
     hover: Option<usize>, // the clickable row under the pointer
     nav_hover: Option<usize>, // the sidebar item under the pointer (list layout)
     layout_hover: bool,       // the grid/list toggle button under the pointer
+    sb_hover: bool,           // the pointer is over the window's own scrollbar
+    sb_drag: Option<i32>,     // the scrollbar's thumb is being dragged: pointer y minus the thumb's top at the press
     prompt: Option<Prompt>, // the bottom bar asks for a Wi-Fi password or a hidden network's name
     edit: isize,            // its text field (HWND), 0 when no prompt
     app_query: String,      // lowercase search text on the Apps page
@@ -461,25 +465,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         match msg {
             WM_NCCALCSIZE => {
-                if wp == 0 {
-                    return DefWindowProcW(hwnd, msg, wp, lp);
-                }
-                // the client covers the whole window: the title bar is drawn by the app (glass in Oxid); the vertical
-                // scrollbar keeps its strip on the right, drawn by Windows in the non-client area
-                let p = &mut *(lp as *mut NCCALCSIZE_PARAMS);
-                let r = &mut p.rgrc[0];
-                if IsZoomed(hwnd) != 0 {
-                    let fx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-                    let fy = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-                    r.left += fx;
-                    r.right -= fx;
-                    r.top += fy;
-                    r.bottom -= fy;
-                }
-                let mut sb: SCROLLBARINFO = std::mem::zeroed();
-                sb.cbSize = size_of::<SCROLLBARINFO>() as u32;
-                if GetScrollBarInfo(hwnd, OBJID_VSCROLL, &mut sb) != 0 && sb.rgstate[0] & 0x8000 == 0 /* STATE_SYSTEM_INVISIBLE */ {
-                    r.right -= GetSystemMetrics(SM_CXVSCROLL);
+                // the client covers the whole window: the title bar and the scrollbar are drawn by the app (glass in
+                // Oxid); only a maximized window keeps its resize frame. Windows asks with wParam FALSE (a plain rect)
+                // when the window is created: answering 0 there too is what stops it from adding a caption and borders
+                if wp != 0 {
+                    let p = &mut *(lp as *mut NCCALCSIZE_PARAMS);
+                    let r = &mut p.rgrc[0];
+                    if IsZoomed(hwnd) != 0 {
+                        let fx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                        let fy = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                        r.left += fx;
+                        r.right -= fx;
+                        r.top += fy;
+                        r.bottom -= fy;
+                    }
                 }
                 0
             }
@@ -490,9 +489,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let (x, y) = (sx - wr.left, sy - wr.top);
                 let mut cr: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut cr);
-                if x >= cr.right {
-                    return HTVSCROLL as LRESULT; // the scrollbar strip is Windows'
-                }
                 let (w, h) = (cr.right, cr.bottom);
                 if IsZoomed(hwnd) == 0 {
                     let b = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
@@ -659,7 +655,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 InvalidateRect(hwnd, null(), 0);
                 0
             }
-            WM_VSCROLL => scrollbar::on_vscroll(hwnd, wp),
+            WM_CAPTURECHANGED => {
+                if APP.with_borrow_mut(|a| a.sb_drag.take().is_some()) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                0
+            }
             winrust_common::touch::WM_GESTURENOTIFY => {
                 winrust_common::touch::allow_vertical_pan(hwnd);
                 DefWindowProcW(hwnd, msg, wp, lp)
@@ -738,7 +739,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let h = a.hover.take().is_some();
                     let n = a.nav_hover.take().is_some();
                     let l = std::mem::take(&mut a.layout_hover);
-                    h || n || l
+                    let b = std::mem::take(&mut a.sb_hover);
+                    h || n || l || b
                 });
                 if cleared || back {
                     InvalidateRect(hwnd, null(), 0);
@@ -746,6 +748,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_LBUTTONUP => {
+                // the scrollbar thumb was let go (even over the title bar: the pointer may have left the rows)
+                if APP.with_borrow_mut(|a| a.sb_drag.take().is_some()) {
+                    ReleaseCapture(); // WM_CAPTURECHANGED then finds nothing left to clear
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if ((lp >> 16) as i16 as i32) < titlebar::height() {
                     return 0;
                 }
@@ -874,7 +882,7 @@ fn main() {
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
         let p = winrust_common::place::centered(940 * dpi / 96, 620 * dpi / 96);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", uk: "Параметри")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", uk: "Параметри")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
         frame(hwnd);
         winrust_common::icons::apply(hwnd, 1);
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);

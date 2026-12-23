@@ -5,6 +5,20 @@
 use super::*;
 
 pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
+        // dragging the scrollbar's thumb: the rows follow the pointer at once
+        if let Some(grab) = APP.with_borrow(|a| a.sb_drag) {
+            let y = (lp >> 16) as i16 as i32;
+            let rc = content_rect(hwnd);
+            let (dpi, max) = APP.with_borrow(|a| (a.dpi, view_max(a, rc.right, rc.bottom)));
+            let to = scrollbar::scroll_at(y - grab, rc.bottom, dpi, max);
+            APP.with_borrow_mut(|a| {
+                a.scroll = to;
+                a.hover = None;
+            });
+            home::FX.with_borrow_mut(|f| f.jump());
+            InvalidateRect(hwnd, null(), 0);
+            return 0;
+        }
         if let Some(src) = APP.with_borrow(|a| a.drag) {
             let (rc, dpi) = (content_rect(hwnd), APP.with_borrow(|a| a.dpi));
             let (l, r) = track(rc.right, dpi);
@@ -49,7 +63,11 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             let show_home = a.home && !list;
             let on_layout = (list || show_home) && PtInRect(&layout_toggle_rect(rc.right, a.dpi, list, if list { 0 } else { p(a.scroll) }), POINT { x, y }) != 0;
             let nav = (list && x < p(SIDE) && !on_layout).then(|| nav_row_at(y, a.dpi, a.nav_scroll, a.pages.len())).flatten();
-            let now = if show_home {
+            // the scrollbar sits in the right margin: nothing under it lights up as a row
+            let over_bar = scrollbar::over(rc.right, a.dpi, x) && view_max(a, rc.right, rc.bottom) > 0;
+            let now = if over_bar {
+                None
+            } else if show_home {
                 if on_layout { None } else { tile }
             } else if list && x < p(SIDE) {
                 None
@@ -66,7 +84,8 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             let h_chg = std::mem::replace(&mut a.hover, now) != now;
             let n_chg = std::mem::replace(&mut a.nav_hover, nav) != nav;
             let l_chg = std::mem::replace(&mut a.layout_hover, on_layout) != on_layout;
-            (h_chg || n_chg || l_chg, back_visible && PtInRect(&b, POINT { x, y }) != 0)
+            let s_chg = std::mem::replace(&mut a.sb_hover, over_bar) != over_bar;
+            (h_chg || n_chg || l_chg || s_chg, back_visible && PtInRect(&b, POINT { x, y }) != 0)
         });
         let back = home::FX.with_borrow_mut(|f| std::mem::replace(&mut f.back_hover, on_back) != on_back);
         if changed || back {
@@ -103,6 +122,34 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
                 KillTimer(hwnd, MSG_TIMER);
             }
         });
+        // the window's own scrollbar: the thumb is dragged, the track pages toward the click
+        let (dpi, max) = APP.with_borrow(|a| (a.dpi, view_max(a, rc.right, rc.bottom)));
+        if max > 0 && scrollbar::over(rc.right, dpi, x) {
+            let cur = APP.with_borrow(|a| a.scroll);
+            if let Some(hit) = scrollbar::part(y, rc.bottom, dpi, cur, max) {
+                home::FX.with_borrow_mut(|f| f.jump());
+                match hit {
+                    scrollbar::Part::Thumb(grab) => {
+                        APP.with_borrow_mut(|a| {
+                            a.sb_drag = Some(grab);
+                            a.sb_hover = true;
+                            (a.hover, a.nav_hover, a.layout_hover) = (None, None, false);
+                        });
+                        SetCapture(hwnd);
+                    }
+                    scrollbar::Part::Track(up) => {
+                        let page = scrollbar::page_height(rc.bottom, dpi);
+                        let to = (cur + if up { -page } else { page }).clamp(0, max);
+                        APP.with_borrow_mut(|a| {
+                            a.scroll = to;
+                            a.hover = None;
+                        });
+                    }
+                }
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
+        }
         if let Some(i) = tile_under(rc.right, x, y) {
             home::FX.with_borrow_mut(|f| f.pressed = Some(i));
             SetCapture(hwnd);

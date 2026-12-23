@@ -459,8 +459,8 @@ thread_local! {
     static CACHE: RefCell<HashMap<isize, Entry>> = RefCell::new(HashMap::new());
 }
 
-/// The backdrop of `hwnd` changed (the window moved, came to the front, the desktop behind it changed): the next
-/// `paint` copies the screen again.
+/// The backdrop of `hwnd` changed (the window moved, came to the front, the desktop behind it changed). With real-time
+/// glass the watch copies the screen again in the background; otherwise the next `paint` copies it.
 /// `hwnd` may be the painted window itself or its top-level window (a child pane of an app whose whole window moved).
 pub fn refresh(hwnd: HWND) {
     CACHE.with_borrow_mut(|c| {
@@ -480,6 +480,16 @@ pub unsafe fn paint(hwnd: HWND, dc: HDC, r: RECT) {
     if w <= 0 || h <= 0 {
         return;
     }
+    if !crate::style::glass_cfg().liquid {
+        // the glass is switched off: a plain surface in the style's background colour, and no watch
+        let p = crate::style::pal();
+        let flat = 0xFF00_0000 | (p.bg & 255) << 16 | (p.bg & 0xFF00) | (p.bg >> 16 & 255);
+        let px = vec![flat; (w * h) as usize];
+        let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..unsafe { std::mem::zeroed() } };
+        unsafe { SetDIBitsToDevice(dc, r.left, r.top, w as u32, h as u32, 0, 0, 0, h as u32, px.as_ptr() as *const _, &bi, DIB_RGB_COLORS) };
+        return;
+    }
     let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
     let top = if top.is_null() { hwnd } else { top };
     unsafe { live(hwnd, top, r.left, r.top, w, h) };
@@ -494,34 +504,54 @@ pub unsafe fn paint(hwnd: HWND, dc: HDC, r: RECT) {
         e.top = top as isize;
         // a freshly frosted picture from the watch
         if let Some((pw, ph, px)) = RESULT.get().and_then(|m| m.lock().ok()).and_then(|mut m| m.remove(&(hwnd as isize))) {
-            if pw == w && ph == h && px.len() == n && e.rx == r.left && e.ry == r.top {
+            if pw == w && ph == h && px.len() == n {
                 e.w = w;
                 e.h = h;
                 e.px = px;
                 e.stale = false;
             }
         }
-        if e.stale || e.w != w || e.h != h || e.rx != r.left || e.ry != r.top || e.px.len() != n {
+        // With real-time glass the UI thread never copies the screen: while the watch has not delivered the picture for
+        // the window's new place or size yet, the old one is moved/stretched (a drag or resize step takes a few ms, not
+        // the ~40 ms of a synchronous capture, and the window keeps up with the pointer). Only the first paint of a
+        // window copies at once; without real-time glass `refresh` copies on the next paint.
+        let first = e.px.len() != n;
+        if !crate::style::glass_cfg().live || first {
+            if e.stale || first || e.w != w || e.h != h || e.rx != r.left || e.ry != r.top {
+                e.w = w;
+                e.h = h;
+                e.rx = r.left;
+                e.ry = r.top;
+                let p = crate::style::pal();
+                let flat = 0xFF00_0000 | (p.bg & 255) << 16 | (p.bg & 0xFF00) | (p.bg >> 16 & 255);
+                match capture_src(hwnd, r.left, r.top, w, h, false) {
+                    Some(src) => {
+                        // the same desktop behind the window as last time: the frosted picture already stands
+                        if e.src != src || e.px.len() != n {
+                            e.px = frost(&src, w as usize, h as usize);
+                            e.src = src;
+                        }
+                    }
+                    None => {
+                        e.px = vec![flat; n];
+                        e.src.clear();
+                    }
+                }
+                e.stale = false;
+            }
+        } else if e.w != w || e.h != h {
+            // a step of a resize: stretch the old picture until the watch frosts the new backdrop
+            e.px = resample(&e.px, e.w, e.h, w, h);
             e.w = w;
             e.h = h;
             e.rx = r.left;
             e.ry = r.top;
-            let p = crate::style::pal();
-            let flat = 0xFF00_0000 | (p.bg & 255) << 16 | (p.bg & 0xFF00) | (p.bg >> 16 & 255);
-            match capture_src(hwnd, r.left, r.top, w, h, false) {
-                Some(src) => {
-                    // the same desktop behind the window as last time: the frosted picture already stands
-                    if e.src != src || e.px.len() != n {
-                        e.px = frost(&src, w as usize, h as usize);
-                        e.src = src;
-                    }
-                }
-                None => {
-                    e.px = vec![flat; n];
-                    e.src.clear();
-                }
-            }
+            e.src.clear();
             e.stale = false;
+        } else {
+            e.rx = r.left;
+            e.ry = r.top;
+            e.stale = false; // the watch looks behind the window's new place on its next tick
         }
         let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
         bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..unsafe { std::mem::zeroed() } };
@@ -588,6 +618,25 @@ pub unsafe fn rim(hwnd: HWND, dc: HDC, r: RECT) {
         GdipDeletePath(path);
         GdipDeleteGraphics(g);
     }
+}
+
+/// The frosted picture `px` (`ow` x `oh`) stretched to `w` x `h` (nearest neighbour): the stand-in for one paint while
+/// the window is resized and the watch has not frozen the new backdrop yet.
+fn resample(px: &[u32], ow: i32, oh: i32, w: i32, h: i32) -> Vec<u32> {
+    let mut out = vec![0u32; (w.max(0) * h.max(0)) as usize];
+    if ow <= 0 || oh <= 0 || w <= 0 || h <= 0 || px.len() < (ow * oh) as usize {
+        return out;
+    }
+    for y in 0..h {
+        let sy = ((y as i64 * oh as i64) / h as i64) as usize;
+        let src = &px[sy * ow as usize..sy * ow as usize + ow as usize];
+        let row = (y * w) as usize;
+        for x in 0..w {
+            let sx = (((x as i64 * ow as i64) / w as i64) as usize).min(ow as usize - 1);
+            out[row + x as usize] = src[sx];
+        }
+    }
+    out
 }
 
 /// Copies the desktop behind the client rect `(rx, ry, w, h)` of `hwnd`, or None when neither duplication nor GDI
@@ -692,6 +741,11 @@ fn worker() {
     loop {
         std::thread::sleep(Duration::from_millis(TICK_MS));
         tick = tick.wrapping_add(1);
+        // real-time glass switched off (or glass off): the watch does nothing, no window is hidden from captures
+        if !crate::style::glass_cfg().live || !crate::style::glass_cfg().liquid {
+            last.clear();
+            continue;
+        }
         let fg = unsafe { GetForegroundWindow() };
         let watches: Vec<Watch> = match WATCH.lock() {
             Ok(l) => l.clone(),

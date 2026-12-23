@@ -18,7 +18,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
@@ -316,6 +317,11 @@ unsafe fn active_font(dc: HDC) -> Option<FontSpec> {
     if got < size_of::<LOGFONTW>() as i32 {
         return None;
     }
+    spec_from_lf(&lf)
+}
+
+/// The font a `LOGFONTW` describes, as DirectWrite needs it.
+fn spec_from_lf(lf: &LOGFONTW) -> Option<FontSpec> {
     let end = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(lf.lfFaceName.len());
     let face = String::from_utf16_lossy(&lf.lfFaceName[..end]);
     if face.is_empty() {
@@ -325,6 +331,19 @@ unsafe fn active_font(dc: HDC) -> Option<FontSpec> {
     let px = if px == 0 { 13 } else { px };
     let weight = if lf.lfWeight <= 0 { 400 } else { lf.lfWeight.clamp(1, 999) };
     Some(FontSpec { face, px, weight, italic: lf.lfItalic != 0 })
+}
+
+/// The font behind an `HFONT` handle (0 or not a font: None), for `draw_text_runs`.
+unsafe fn font_from_hfont(hfont: isize) -> Option<FontSpec> {
+    if hfont == 0 {
+        return None;
+    }
+    let mut lf: LOGFONTW = unsafe { zeroed() };
+    let got = unsafe { GetObjectW(hfont as *mut c_void, size_of::<LOGFONTW>() as i32, &mut lf as *mut _ as *mut c_void) };
+    if got < size_of::<LOGFONTW>() as i32 {
+        return None;
+    }
+    spec_from_lf(&lf)
 }
 
 fn draw_options(no_clip: bool) -> D2D1_DRAW_TEXT_OPTIONS {
@@ -473,6 +492,101 @@ pub unsafe fn draw_text_batch(
             unsafe {
                 eng.brush_opaque.SetColor(&d2d_col);
                 eng.rt_opaque.DrawText(&utf16, fmt, &dr, &eng.brush_opaque, opts, DWRITE_MEASURING_MODE_NATURAL);
+            }
+        }
+        if unsafe { eng.rt_opaque.EndDraw(None, None) }.is_err() {
+            *slot = None;
+            return false;
+        }
+        true
+    })
+}
+
+/// One string for `draw_text_runs`: the text, the box it is laid out in, the box it is clipped to, the colour, the
+/// DrawText flags and the font (an `HFONT`; 0 uses the font selected in the DC).
+pub struct TextRun<'a> {
+    pub text: &'a str,
+    pub rect: RECT,
+    pub clip: RECT,
+    pub color: u32,
+    pub flags: u32,
+    pub font: isize,
+}
+
+/// The WDA-free way to draw many strings with one pass: a single `BindDC` / `BeginDraw` / `EndDraw` for the whole list,
+/// each run with its own font, flags, colour and clip rectangle. This is what makes a Settings frame cheap: a
+/// DirectWrite call costs about a millisecond, so dozens of separate `draw_text` calls add up to 40 ms a frame.
+/// Returns false when DirectWrite is unavailable or failed (nothing was drawn; the caller falls back to GDI).
+///
+/// # Safety
+/// `dc` must be a valid Win32 device context for the duration of the call.
+pub unsafe fn draw_text_runs(dc: HDC, runs: &[TextRun]) -> bool {
+    with_engine(|slot| {
+        let Some(eng) = slot.as_mut() else {
+            return false;
+        };
+        // resolve the formats first; only then hand the batch to the render target
+        let mut fonts: HashMap<isize, Option<FontSpec>> = HashMap::new();
+        let mut items: Vec<(usize, IDWriteTextFormat, D2D1_DRAW_TEXT_OPTIONS, RECT)> = Vec::with_capacity(runs.len());
+        let mut bx: Option<RECT> = None;
+        for (i, r) in runs.iter().enumerate() {
+            if r.text.is_empty() || r.rect.right <= r.rect.left || r.rect.bottom <= r.rect.top {
+                continue;
+            }
+            let vis = RECT {
+                left: r.rect.left.max(r.clip.left),
+                top: r.rect.top.max(r.clip.top),
+                right: r.rect.right.min(r.clip.right),
+                bottom: r.rect.bottom.min(r.clip.bottom),
+            };
+            if vis.right <= vis.left || vis.bottom <= vis.top {
+                continue;
+            }
+            let parsed = parse_flags(r.flags);
+            let spec = if r.font == 0 {
+                None
+            } else {
+                fonts.entry(r.font).or_insert_with(|| unsafe { font_from_hfont(r.font) }).clone()
+            };
+            let Some(spec) = spec else { continue };
+            let Some(fmt) = (unsafe { eng.format(FormatKey::new(spec, parsed)) }).cloned() else { return false };
+            bx = Some(match bx {
+                None => vis,
+                Some(b) => RECT { left: b.left.min(vis.left), top: b.top.min(vis.top), right: b.right.max(vis.right), bottom: b.bottom.max(vis.bottom) },
+            });
+            items.push((i, fmt, draw_options(parsed.no_clip), r.clip));
+        }
+        if items.is_empty() {
+            return true;
+        }
+        let Some(b) = bx else { return true };
+        let wrc = WRECT { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+        if unsafe { eng.rt_opaque.BindDC(WHDC(dc as _), &wrc) }.is_err() {
+            *slot = None;
+            return false;
+        }
+        unsafe { eng.rt_opaque.BeginDraw() };
+        for (i, fmt, opts, clip) in &items {
+            let r = &runs[*i];
+            let (cr, cg, cb) = colorref_to_rgb(r.color);
+            let utf16: Vec<u16> = r.text.encode_utf16().collect();
+            let dr = D2D_RECT_F {
+                left: (r.rect.left - b.left) as f32,
+                top: (r.rect.top - b.top) as f32,
+                right: (r.rect.right - b.left) as f32,
+                bottom: (r.rect.bottom - b.top) as f32,
+            };
+            let c = D2D_RECT_F {
+                left: (clip.left - b.left) as f32,
+                top: (clip.top - b.top) as f32,
+                right: (clip.right.min(b.right) - b.left) as f32,
+                bottom: (clip.bottom.min(b.bottom) - b.top) as f32,
+            };
+            unsafe {
+                eng.brush_opaque.SetColor(&D2D1_COLOR_F { r: cr, g: cg, b: cb, a: 1.0 });
+                eng.rt_opaque.PushAxisAlignedClip(&c, D2D1_ANTIALIAS_MODE_ALIASED);
+                eng.rt_opaque.DrawText(&utf16, fmt, &dr, &eng.brush_opaque, *opts, DWRITE_MEASURING_MODE_NATURAL);
+                eng.rt_opaque.PopAxisAlignedClip();
             }
         }
         if unsafe { eng.rt_opaque.EndDraw(None, None) }.is_err() {

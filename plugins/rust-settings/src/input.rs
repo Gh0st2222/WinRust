@@ -127,6 +127,16 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
                 hotspot::set(!on, ping);
             }
         }
+        Op::GlassFrost => {
+            let mut c = winrust_common::style::glass_cfg();
+            c.liquid = !c.liquid;
+            let _ = winrust_common::style::save_glass(&c);
+        }
+        Op::GlassLive => {
+            let mut c = winrust_common::style::glass_cfg();
+            c.live = !c.live;
+            let _ = winrust_common::style::save_glass(&c);
+        }
         Op::LiveScreen | Op::LiveVolume | Op::LiveSpeed | Op::LiveFit | Op::LivePause => live::change(op),
         Op::FwDomain | Op::FwPrivate | Op::FwPublic | Op::SmartScreen | Op::Pua | Op::EdgeSmartScreen | Op::EdgePua | Op::Cfa | Op::MemoryIntegrity => security::toggle(op),
         Op::HotName => unsafe { open_prompt(_hwnd, Prompt::HotName) },

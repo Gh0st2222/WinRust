@@ -686,6 +686,8 @@ fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
 pub struct GlassCfg {
     /// Liquid Glass drawn by rust-glass (off: a plain dark surface).
     pub liquid: bool,
+    /// Oxid's window glass follows the desktop behind it while it changes (off: it is copied when a window opens or moves).
+    pub live: bool,
     /// 0 = clear glass .. 100 = fully tinted.
     pub tint: u8,
     /// 0 = frosted .. 100 = clear (less blur, more bend).
@@ -772,7 +774,7 @@ pub fn start_links(mask: u32) -> Vec<usize> {
     (0..START_LINKS.len()).filter(|i| mask & (1 << i) != 0).collect()
 }
 
-pub const GLASS_DEFAULT: GlassCfg = GlassCfg { liquid: true, tint: 35, clarity: 35, appearance: 2, search: 1, taskview: true, bell: true, fill: false, float: false, shelf: true, icon: 0, dock: 0, favorites: true, rows: 2, dots: true, seconds: false, font: 0, round: 60, recent: 6, links: START_LINKS_DEFAULT, store: false, look: 2, mostused: true };
+pub const GLASS_DEFAULT: GlassCfg = GlassCfg { liquid: true, live: true, tint: 35, clarity: 35, appearance: 2, search: 1, taskview: true, bell: true, fill: false, float: false, shelf: true, icon: 0, dock: 0, favorites: true, rows: 2, dots: true, seconds: false, font: 0, round: 60, recent: 6, links: START_LINKS_DEFAULT, store: false, look: 2, mostused: true };
 
 /// The sizes the settings offer for the dock's app icons and for its height, logical px: XS to XL.
 pub const DOCK_ICONS: [u8; 5] = [24, 28, 32, 35, 38];
@@ -833,6 +835,7 @@ pub fn parse_glass(text: &str) -> GlassCfg {
         let pct = n.min(100) as u8;
         match k.trim() {
             "liquid" => c.liquid = n != 0,
+            "live" => c.live = n != 0,
             "tint" => c.tint = pct,
             "clarity" => c.clarity = pct,
             "appearance" => c.appearance = n.min(2) as u8,
@@ -863,8 +866,8 @@ pub fn parse_glass(text: &str) -> GlassCfg {
 
 pub fn glass_text(c: &GlassCfg) -> String {
     format!(
-        "liquid={}\ntint={}\nclarity={}\nappearance={}\nsearch={}\ntaskview={}\nbell={}\nfill={}\nfloat={}\nshelf={}\nicon={}\ndock={}\nfavorites={}\nrows={}\ndots={}\nseconds={}\nfont={}\nround={}\nrecent={}\nlinks={}\nstore={}\nlook={}\nmostused={}\n",
-        c.liquid as u8, c.tint, c.clarity, c.appearance, c.search, c.taskview as u8, c.bell as u8, c.fill as u8, c.float as u8, c.shelf as u8, c.icon, c.dock, c.favorites as u8, c.rows, c.dots as u8, c.seconds as u8, c.font, c.round, c.recent, c.links, c.store as u8, c.look, c.mostused as u8
+        "liquid={}\nlive={}\ntint={}\nclarity={}\nappearance={}\nsearch={}\ntaskview={}\nbell={}\nfill={}\nfloat={}\nshelf={}\nicon={}\ndock={}\nfavorites={}\nrows={}\ndots={}\nseconds={}\nfont={}\nround={}\nrecent={}\nlinks={}\nstore={}\nlook={}\nmostused={}\n",
+        c.liquid as u8, c.live as u8, c.tint, c.clarity, c.appearance, c.search, c.taskview as u8, c.bell as u8, c.fill as u8, c.float as u8, c.shelf as u8, c.icon, c.dock, c.favorites as u8, c.rows, c.dots as u8, c.seconds as u8, c.font, c.round, c.recent, c.links, c.store as u8, c.look, c.mostused as u8
     )
 }
 
