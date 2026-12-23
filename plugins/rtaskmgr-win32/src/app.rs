@@ -1739,7 +1739,7 @@ impl App {
         *self.fonts.borrow_mut() = fonts;
         self.ui.borrow_mut().th = th;
         if let Some(h) = self.win.handle.hwnd() {
-            sys::set_titlebar(h, th);
+            sys::set_titlebar(h, th, mode >= 3);
         }
         unsafe {
             let old = self.edit_brush.replace(winapi::um::wingdi::CreateSolidBrush(th.panel.c()) as isize);

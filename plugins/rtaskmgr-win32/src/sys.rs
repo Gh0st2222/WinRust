@@ -290,8 +290,12 @@ unsafe extern "system" {
 }
 
 
-/// Тёмная/светлая рамка и заголовок окна.
-pub fn set_titlebar(h: winapi::shared::windef::HWND, th: crate::ui::Theme) {
+/// Тёмная/светлая рамка и заголовок окна. В режиме WinRust рамку ведёт общий стиль (кольцо Oxid и тонированный заголовок).
+pub fn set_titlebar(h: winapi::shared::windef::HWND, th: crate::ui::Theme, winrust: bool) {
+    if winrust {
+        unsafe { winrust_common::style::apply_frame(h as *mut std::ffi::c_void, None, None) };
+        return;
+    }
     // Windows 10 keeps the dark/light fallback when the Windows 11 colour attributes are unsupported.
     for (attr, value) in [
         (20, th.dark as u32), // DWMWA_USE_IMMERSIVE_DARK_MODE

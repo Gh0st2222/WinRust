@@ -8,7 +8,6 @@ use winrust_common::mft::*;
 use std::{cell::RefCell, collections::HashMap, ptr::{null, null_mut}};
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::Dwm::*,
     Graphics::Gdi::*,
     Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives},
     System::LibraryLoader::GetModuleHandleW,
@@ -199,10 +198,9 @@ fn rescan(hwnd: HWND, drive: char) {
     });
 }
 
-/// A dark caption on the dark styles (#301).
+/// The window frame from the current style: dark caption, corners, border and caption colours (the Oxid accent ring).
 unsafe fn title_bar(hwnd: HWND) {
-    let dark = !winrust_common::style::style().light() as i32;
-    unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &dark as *const _ as _, 4) };
+    unsafe { winrust_common::style::apply_frame(hwnd, None, None) };
 }
 
 unsafe fn paint(hwnd: HWND) {
