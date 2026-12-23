@@ -3,8 +3,8 @@
 //! The apps paint their client area with GDI/GDI+ on an opaque surface, so a window cannot be per-pixel transparent
 //! (DWM's acrylic erases GDI-painted content). Instead the desktop behind the window is copied, blurred and tinted and
 //! painted as the window's background; the app's own drawing goes on top of it. The dock's glass (rust-glass in
-//! topbar) adds refraction and rim light; here the blur is cheap on purpose: it is made once per move or activation,
-//! never per frame.
+//! topbar) adds refraction and rim light; here the blur is cheap on purpose: a background thread copies the desktop
+//! behind each glass window every tick and the UI thread only blits the ready picture when it changed.
 //!
 //! Capture: DXGI Desktop Duplication (the composed desktop, as the monitor shows it: GPU windows, live wallpapers),
 //! falling back to a GDI copy of the screen when duplication is not available.
@@ -27,11 +27,15 @@ use windows::{
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{ClientToScreen, *},
-    System::LibraryLoader::{GetProcAddress, LoadLibraryExW},
+    System::{
+        LibraryLoader::{GetProcAddress, LoadLibraryExW},
+        Performance::QueryPerformanceCounter,
+    },
     UI::{
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
-            GA_ROOT, GetAncestor, GetClientRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetWindowDisplayAffinity, WM_NCDESTROY,
+            GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+            SetWindowDisplayAffinity, WM_NCDESTROY, WS_EX_TOPMOST,
         },
     },
 };
@@ -53,26 +57,46 @@ struct State {
     outs: Vec<Out>,
     built: bool,
     dead: bool,
-    fresh: bool, // the next capture needs a frame taken after this moment (a window was hidden from capture)
+    fresh: Option<i64>, // the next capture needs a frame presented after this QPC moment (a window was hidden from capture)
 }
 
-thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { outs: Vec::new(), built: false, dead: false, fresh: false }) };
+// One duplication per process: a second DuplicateOutput on the same output fails (E_INVALIDARG), so the UI thread
+// (paint / refresh) and the background watch share this state.
+static STATE: std::sync::OnceLock<std::sync::Mutex<State>> = std::sync::OnceLock::new();
+
+fn state() -> &'static std::sync::Mutex<State> {
+    STATE.get_or_init(|| std::sync::Mutex::new(State { outs: Vec::new(), built: false, dead: false, fresh: None }))
 }
 
+/// The next capture must return a frame presented after now: frames composed before a WDA toggle still show the window.
 fn fresh() {
-    STATE.with(|s| s.borrow_mut().fresh = true);
+    let mut c = 0i64;
+    unsafe { QueryPerformanceCounter(&mut c) };
+    if let Ok(mut s) = state().lock() {
+        s.fresh = Some(c);
+    }
+}
+
+fn dbg(s: String) {
+    use std::io::Write;
+    if let Some(f) = std::env::var_os("WR_GLASS_DEBUG") {
+        if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+            let _ = writeln!(o, "{s}");
+        }
+    }
 }
 
 /// The composed desktop of `(left, top, w, h)`, row by row (BGRA in a u32 each), or None when duplication is unavailable.
-/// `poll`: a backdrop watch (see `worker`) - a frame newer than `fresh` is waited for at most about 12 ms, so the
-/// watch never holds anything up; otherwise up to half a second.
+/// `poll`: a backdrop watch (see `worker`) - the frame that leaves a just-hidden window out arrives at the next
+/// composition (~16 ms), so the watch waits for it with a short blocking wait (the background thread can afford it);
+/// otherwise up to half a second.
 fn capture(left: i32, top: i32, w: i32, h: i32, poll: bool) -> Option<Vec<u32>> {
     if w <= 0 || h <= 0 {
         return None;
     }
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    let mut guard = state().lock().ok()?;
+    {
+        let st = &mut *guard;
         if st.dead {
             return None;
         }
@@ -86,7 +110,7 @@ fn capture(left: i32, top: i32, w: i32, h: i32, poll: bool) -> Option<Vec<u32>> 
                 }
             }
         }
-        let fresh = std::mem::take(&mut st.fresh);
+        let fresh_at = st.fresh.take();
         let mut dst = vec![0u32; (w * h) as usize];
         let (al, at, ar, ab) = (left, top, left + w, top + h);
         let mut covered = false;
@@ -96,22 +120,22 @@ fn capture(left: i32, top: i32, w: i32, h: i32, poll: bool) -> Option<Vec<u32>> 
             if ix0 >= ix1 || iy0 >= iy1 {
                 continue;
             }
-            let want_new = fresh || o.last.is_none();
+            let want_new = fresh_at.is_some() || o.last.is_none();
             // The first frame after DuplicateOutput is the whole screen as it is; some drivers announce an empty one
             // first. After `fresh` the frame must be newer than the change, or the copy would still show the old one.
             let mut got = false;
             if want_new && poll {
+                // wait for a frame presented after the WDA toggle: the queued one may still show the window
                 let t0 = std::time::Instant::now();
-                while t0.elapsed() < Duration::from_millis(12) {
-                    if unsafe { update(o, 0) } {
+                while t0.elapsed() < Duration::from_millis(60) {
+                    if unsafe { update(o, 25, fresh_at) } {
                         got = true;
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(1));
                 }
             } else {
                 for _ in 0..(if want_new { 8 } else { 1 }) {
-                    if unsafe { update(o, if want_new { 60 } else { 0 }) } {
+                    if unsafe { update(o, if want_new { 60 } else { 0 }, fresh_at) } {
                         got = true;
                         break;
                     }
@@ -132,7 +156,7 @@ fn capture(left: i32, top: i32, w: i32, h: i32, poll: bool) -> Option<Vec<u32>> 
             }
         }
         covered.then_some(dst)
-    })
+    }
 }
 
 unsafe fn create_device(adapter: &IDXGIAdapter1) -> Option<(ID3D11Device, ID3D11DeviceContext)> {
@@ -166,27 +190,40 @@ fn build() -> Option<Vec<Out>> {
             }
             let Ok(output1) = output.cast::<IDXGIOutput1>() else { continue };
             let Some((device, ctx)) = (unsafe { create_device(&adapter) }) else { continue };
-            let frames = unsafe { output1.DuplicateOutput(&device) }.ok();
+            let frames = match unsafe { output1.DuplicateOutput(&device) } {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    dbg(format!("dup build fail {e:?}"));
+                    None
+                }
+            };
             outs.push(Out { device, ctx, output: output1, frames, desktop: m, last: None, staging: None, tried: Instant::now() });
         }
     }
     (!outs.is_empty()).then_some(outs)
 }
 
-unsafe fn update(o: &mut Out, wait_ms: u32) -> bool {
+unsafe fn update(o: &mut Out, wait_ms: u32, min_present: Option<i64>) -> bool {
     let Some(frames) = o.frames.clone() else {
         if o.tried.elapsed() > Duration::from_millis(250) {
             o.tried = Instant::now();
             let (mw, mh) = ((o.desktop.right - o.desktop.left) as u32, (o.desktop.bottom - o.desktop.top) as u32);
-            o.frames = unsafe { o.output.DuplicateOutput(&o.device) }.ok().filter(|f| {
-                let d = unsafe { f.GetDesc().ModeDesc };
-                (d.Width, d.Height) == (mw, mh)
-            });
+            o.frames = match unsafe { o.output.DuplicateOutput(&o.device) } {
+                Ok(f) => {
+                    let d = unsafe { f.GetDesc().ModeDesc };
+                    ((d.Width, d.Height) == (mw, mh)).then_some(f)
+                }
+                Err(e) => {
+                    dbg(format!("dup retry fail {e:?}"));
+                    None
+                }
+            };
         }
         return false;
     };
     let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
     if let Err(e) = unsafe { frames.AcquireNextFrame(wait_ms, &mut info, &mut res) } {
+        dbg(format!("acq err wait={wait_ms} {e:?}"));
         if e.code() != DXGI_ERROR_WAIT_TIMEOUT {
             o.frames = None;
             o.tried = Instant::now();
@@ -194,8 +231,8 @@ unsafe fn update(o: &mut Out, wait_ms: u32) -> bool {
         return false;
     }
     let mut new = false;
-    // LastPresentTime 0: only the pointer moved
-    if info.LastPresentTime != 0 {
+    // LastPresentTime 0: only the pointer moved; a frame older than the WDA toggle still shows the window
+    if info.LastPresentTime != 0 && min_present.is_none_or(|t| info.LastPresentTime >= t) {
         if let Some(t) = res.and_then(|r: IDXGIResource| r.cast::<ID3D11Texture2D>().ok()) {
             let (mw, mh) = ((o.desktop.right - o.desktop.left) as u32, (o.desktop.bottom - o.desktop.top) as u32);
             let fits = o.last.as_ref().is_some_and(|l| {
@@ -562,9 +599,11 @@ fn capture_src(hwnd: HWND, rx: i32, ry: i32, w: i32, h: i32, poll: bool) -> Opti
     let top = if top.is_null() { hwnd } else { top };
     unsafe { ClientToScreen(hwnd, &mut origin) };
     unsafe { SetWindowDisplayAffinity(top, 0x11) };
-    // the window hid itself from captures: wait for the composition that leaves it out
+    // the window hid itself from captures: wait for the composition that leaves it out (the first flush may land
+    // before DWM picked the change up, so the frame must be composed after a second one)
     unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
     fresh();
+    unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
     let mut px = capture(origin.x, origin.y, w, h, poll);
     if px.is_none() && !poll {
         px = Some(unsafe { grab_gdi(origin.x, origin.y, w, h) });
@@ -582,7 +621,7 @@ fn capture_src(hwnd: HWND, rx: i32, ry: i32, w: i32, h: i32, poll: bool) -> Opti
 // picture: no copy, no blur and no wait on it, so animations and hover stay smooth. A static desktop costs one copy
 // and a compare per tick in that one background thread.
 
-const TICK_MS: u64 = 70; // ~14 looks a second
+const TICK_MS: u64 = 110; // ~9 looks a second; the window is hidden from captures ~16 ms per tick
 const SUBCLASS_ID: usize = 0x474C;
 
 #[derive(Clone, Copy)]
@@ -639,9 +678,21 @@ unsafe extern "system" fn glass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 }
 
 fn worker() {
+    let dbg = std::env::var_os("WR_GLASS_DEBUG").map(std::path::PathBuf::from);
+    let log = |s: String| {
+        use std::io::Write;
+        if let Some(f) = &dbg {
+            if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+                let _ = writeln!(o, "{s}");
+            }
+        }
+    };
     let mut last: HashMap<isize, Vec<u32>> = HashMap::new();
+    let mut tick: u32 = 0;
     loop {
         std::thread::sleep(Duration::from_millis(TICK_MS));
+        tick = tick.wrapping_add(1);
+        let fg = unsafe { GetForegroundWindow() };
         let watches: Vec<Watch> = match WATCH.lock() {
             Ok(l) => l.clone(),
             Err(_) => continue,
@@ -663,6 +714,11 @@ fn worker() {
             if unsafe { IsWindow(top) == 0 || IsWindowVisible(top) == 0 || IsIconic(top) != 0 } {
                 continue;
             }
+            // a window nobody looks at right now (neither focused nor always on top) is checked now and then only
+            let topmost = unsafe { GetWindowLongPtrW(top, GWL_EXSTYLE) } & WS_EX_TOPMOST as isize != 0;
+            if top != fg && !topmost && !tick.is_multiple_of(4) {
+                continue;
+            }
             let mut cr: RECT = unsafe { std::mem::zeroed() };
             unsafe { GetClientRect(top, &mut cr) };
             if cr.right <= 0 || cr.bottom <= 0 {
@@ -671,15 +727,16 @@ fn worker() {
             let mut org = POINT { x: 0, y: 0 };
             unsafe { ClientToScreen(top, &mut org) };
             let t0 = std::time::Instant::now();
+            // hide the window from the copy for just this look; two flushes: the first may land before DWM picked
+            // the change up, the frame must be composed after the second
             unsafe { SetWindowDisplayAffinity(top, 0x11) };
+            unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
             fresh();
+            unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
             let shot = capture(org.x, org.y, cr.right, cr.bottom, true);
             unsafe { SetWindowDisplayAffinity(top, 0) };
-            if let Some(f) = std::env::var_os("WR_GLASS_DEBUG") {
-                use std::io::Write;
-                if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
-                    let _ = writeln!(o, "tick top={top:?} ok={} {:.1}ms panes={}", shot.is_some(), t0.elapsed().as_secs_f32() * 1000.0, panes.len());
-                }
+            if dbg.is_some() {
+                log(format!("tick top={top:?} ok={} {:.1}ms panes={}", shot.is_some(), t0.elapsed().as_secs_f32() * 1000.0, panes.len()));
             }
             let Some(shot) = shot else { continue };
             for p in panes {
@@ -701,13 +758,38 @@ fn worker() {
                 if last.get(&p.hwnd).is_some_and(|l| *l == slice) {
                     continue;
                 }
-                if let Some(f) = std::env::var_os("WR_GLASS_DEBUG") {
-                    use std::io::Write;
-                    if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
-                        let _ = writeln!(o, "  changed hwnd={:?} {}x{}", p.hwnd as HWND, p.w, p.h);
+                // a mean change under 1/255 is invisible under the blur: skip it, and the drift adds up until it shows
+                let delta = last.get(&p.hwnd).map_or(255.0, |l| {
+                    let (mut s, mut n) = (0u64, 0u64);
+                    for (a, b) in l.iter().zip(slice.iter()).step_by(8) {
+                        s += ((a >> 16 & 255) as i32 - (b >> 16 & 255) as i32).unsigned_abs() as u64;
+                        s += ((a >> 8 & 255) as i32 - (b >> 8 & 255) as i32).unsigned_abs() as u64;
+                        s += ((a & 255) as i32 - (b & 255) as i32).unsigned_abs() as u64;
+                        n += 3;
                     }
+                    s as f32 / n.max(1) as f32
+                });
+                if delta < 1.0 {
+                    if dbg.is_some() {
+                        log(format!("  skip delta={delta:.2}"));
+                    }
+                    continue;
                 }
+                if dbg.is_some() {
+                    let (mut ar, mut ag, mut ab) = (0u64, 0u64, 0u64);
+                    for c in slice.iter().step_by(97) {
+                        ar += (c >> 16 & 255) as u64;
+                        ag += (c >> 8 & 255) as u64;
+                        ab += (c & 255) as u64;
+                    }
+                    let m = slice.len().div_ceil(97).max(1) as u64;
+                    log(format!("  changed hwnd={:?} {}x{} avg=({},{},{}) delta={delta:.2}", p.hwnd as HWND, p.w, p.h, ar / m, ag / m, ab / m));
+                }
+                let tf = std::time::Instant::now();
                 let px = frost(&slice, p.w as usize, p.h as usize);
+                if dbg.is_some() {
+                    log(format!("  frost {:.1}ms", tf.elapsed().as_secs_f32() * 1000.0));
+                }
                 last.insert(p.hwnd, slice);
                 if let Ok(mut m) = RESULT.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock() {
                     m.insert(p.hwnd, (p.w, p.h, px));
