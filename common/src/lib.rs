@@ -18,6 +18,8 @@ pub mod bar_displays;
 pub mod desktop;
 #[cfg(feature = "dwrite")]
 pub mod dwrite;
+#[cfg(feature = "glass")]
+pub mod glass;
 pub mod eco;
 pub mod fg;
 pub mod files;

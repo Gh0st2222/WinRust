@@ -320,6 +320,18 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         });
         let old = SelectObject(mem, bmp);
         let t = theme();
+        // Oxid: the frosted desktop behind the window is the background, cards and the sidebar are drawn over it
+        let glass = winrust_common::style::style().glass();
+        if glass {
+            winrust_common::glass::paint(hwnd, mem, rc);
+        }
+        let card_on = |r: RECT, color: u32, d: i32| {
+            if glass {
+                home::veil(mem, r, color, 0.80, d);
+            } else {
+                shape(mem, r, color, d);
+            }
+        };
         home::FX.with_borrow_mut(|f| f.begin());
         let mut fast = false; // only the scroll moved
         APP.with_borrow(|a| {
@@ -358,7 +370,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 a.pages.get(a.page).map_or(0, |pg| if show_home { a.scroll } else { a.scroll.min(max_scroll(pg.rows.len(), ch * 96 / a.dpi.max(1))) })
             };
             let scroll = home::FX.with_borrow_mut(|f| f.scroll(p(target)));
-            let plain = !matches!(winrust_common::style::style(), Style::Road | Style::Ruby | Style::Win98); // no backdrop to smear
+            let plain = !glass && !matches!(winrust_common::style::style(), Style::Road | Style::Ruby | Style::Win98); // no backdrop to smear (the glass is repainted whole)
             let shift = SCROLLED.get().filter(|&(page, _, was_list)| {
                 kept && plain && cw > content_left && !show_home && !sec_home && page == a.page && was_list == list && a.pick.is_none() && a.msg.is_none() && a.prompt.is_none() && a.pending == 0 && a.drag.is_none() && a.arr.is_none() && home::FX.with_borrow(|f| f.settled())
             });
@@ -375,7 +387,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
                 None => (0, ch),
             };
-            if cw > content_left {
+            if cw > content_left && !glass {
                 shape(mem, RECT { left: content_left, top: band.0, right: cw, bottom: band.1 }, t.bg, 0);
             }
             if shift.is_none() {
@@ -457,20 +469,20 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 let (first, last) = (i == 0 || is_head(i - 1), i + 1 == n || is_head(i + 1));
                 // each row paints only its own slot: a rounded half where the group starts or ends, a square half elsewhere
                 let (rad, mid) = (rd(12), (r.top + r.bottom) / 2);
-                shape(mem, RECT { bottom: mid + 1, ..r }, t.card, if first { rad * 2 } else { 0 });
-                shape(mem, RECT { top: mid, ..r }, t.card, if last { rad * 2 } else { 0 });
+                card_on(RECT { bottom: mid + 1, ..r }, t.card, if first { rad * 2 } else { 0 });
+                card_on(RECT { top: mid, ..r }, t.card, if last { rad * 2 } else { 0 });
                 if first {
-                    shape(mem, RECT { top: r.top + rad, bottom: mid + 1, ..r }, t.card, 0); // squares the bottom corners of the top half
+                    card_on(RECT { top: r.top + rad, bottom: mid + 1, ..r }, t.card, 0); // squares the bottom corners of the top half
                 }
                 if last {
-                    shape(mem, RECT { top: mid, bottom: r.bottom - rad, ..r }, t.card, 0);
+                    card_on(RECT { top: mid, bottom: r.bottom - rad, ..r }, t.card, 0);
                 }
                 if !first && !matches!(row, Row::Styles(_) | Row::Swatches(_) | Row::Preview(1..)) {
                     shape(mem, RECT { left: r.left + p(16), top: r.top, right: r.right - p(16), bottom: r.top + 1 }, t.sep, 0);
                 }
                 if hover == Some(i) {
                     let k = home::FX.with_borrow_mut(|f| f.row_hover(hover));
-                    shape(mem, inset(r, p(4) + ((1.0 - k) * p(6) as f32) as i32), mix(t.card, t.hover, k), rd(9) * 2);
+                    card_on(inset(r, p(4) + ((1.0 - k) * p(6) as f32) as i32), mix(t.card, t.hover, k), rd(9) * 2);
                 }
                 let inner = RECT { left: r.left + p(16), right: r.right - p(16), ..r };
                 match row {
@@ -882,7 +894,13 @@ unsafe fn paint_sidebar(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32) {
         let rd = |v: i32| if t.square { 0 } else { p(if t.flat { (v + 1) / 2 } else { v }) };
         let [body, _, _, _, section, icon_s] = a.fonts;
         let side = p(SIDE);
-        shape(mem, RECT { left: 0, top: 0, right: side, bottom: ch }, t.side, 0);
+        // on the Oxid glass the sidebar is a wash, so the frosted desktop shows through it
+        let wash = RECT { left: 0, top: 0, right: side, bottom: ch };
+        if winrust_common::style::style().glass() {
+            home::veil(mem, wash, t.side, 0.78, 0);
+        } else {
+            shape(mem, wash, t.side, 0);
+        }
         shape(mem, RECT { left: side, top: 0, right: side + 1, bottom: ch }, t.sep, 0);
         let name = t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", ko: "설정", uk: "Параметри");
         text(mem, section, name, RECT { left: p(16), top: p(10), right: side - p(52), bottom: p(44) }, t.dim, DT_LEFT);

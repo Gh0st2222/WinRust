@@ -428,6 +428,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     unsafe {
         if msg == winrust_common::style::msg() {
             winrust_common::style::reload(); // the style or UI font changed: repaint in it
+            winrust_common::glass::refresh(hwnd);
             frame(hwnd);
             winrust_common::icons::apply(hwnd, 1);
             sync_ui_font_row(hwnd);
@@ -449,7 +450,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_ERASEBKGND => 1,
+            WM_ACTIVATE => {
+                if wp != 0 {
+                    winrust_common::glass::refresh(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_MOVE => {
+                winrust_common::glass::refresh(hwnd);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_SIZE | WM_SETTINGCHANGE => {
+                winrust_common::glass::refresh(hwnd);
                 clamp_scroll(hwnd, 0);
                 let (ed, dpi) = APP.with_borrow(|a| (a.edit, a.dpi));
                 let search = GetDlgItem(hwnd, APP_SEARCH);
