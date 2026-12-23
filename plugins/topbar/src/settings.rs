@@ -1594,7 +1594,9 @@ pub(crate) unsafe fn bar_settings() {
 /// Title bar and border in the style's colours (Windows 11; older Windows keeps its own), as in rust-settings.
 unsafe fn frame(h: HWND) {
     let p = pal();
-    unsafe { winrust_common::style::apply_frame(h, Some(mix(p.bg, p.text, 0.03)), Some(mix(p.bg, p.text, 0.1))) }; // the caption is one surface with the section list
+    // the caption is one surface with the section list; on Oxid both take the accent ring
+    let (cap, line) = winrust_common::style::frame_ink(mix(p.bg, p.text, 0.03), mix(p.bg, p.text, 0.1));
+    unsafe { winrust_common::style::apply_frame(h, Some(cap), Some(line)) };
 }
 
 /// The content height in logical px.

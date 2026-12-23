@@ -152,7 +152,9 @@ pub(super) fn max_scroll(rows: usize, ch: i32) -> i32 {
 /// Paints the title bar and border in the style's colours (Windows 11; older Windows ignores the calls and keeps its own).
 pub(super) unsafe fn frame(hwnd: HWND) {
     let t = theme();
-    unsafe { winrust_common::style::apply_frame(hwnd, Some(t.side), Some(t.sep)) }; // the caption is one surface with the sidebar
+    // the caption is one surface with the sidebar; on Oxid both take the accent ring
+    let (cap, line) = winrust_common::style::frame_ink(t.side, t.sep);
+    unsafe { winrust_common::style::apply_frame(hwnd, Some(cap), Some(line)) };
     // the window's own scrollbar is drawn by Windows: dark theme for dark styles, it stays light otherwise
     let sb = if winrust_common::style::style().light() { "Explorer" } else { "DarkMode_Explorer" };
     unsafe { SetWindowTheme(hwnd, wide(sb).as_ptr(), std::ptr::null()) };
