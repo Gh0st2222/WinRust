@@ -1490,10 +1490,16 @@ pub unsafe fn set_glass(hwnd: windows_sys::Win32::Foundation::HWND, tint: u32, a
 /// the colours pass through unchanged.
 pub fn frame_ink(surface: u32, line: u32) -> (u32, u32) {
     if style().glass() {
-        (mix(surface, pal().accent, 0.14), pal().accent)
+        (mix(surface, pal().accent, 0.14), rim_ink())
     } else {
         (surface, line)
     }
+}
+
+/// The Oxid glass rim: the accent lifted towards the text colour, like the light edge of the dock's glass. Windows
+/// with a DWM frame get it as their border; the app-drawn frames (the Settings title bar) paint the gradient rim.
+pub fn rim_ink() -> u32 {
+    mix(pal().accent, pal().text, 0.5)
 }
 /// The frame of every window: immersive dark caption, corner preference, border and caption colours, all from the
 /// current style (older Windows ignores the calls and keeps its own frame). `caption` overrides the style's caption
@@ -1525,7 +1531,7 @@ pub unsafe fn apply_frame(hwnd: windows_sys::Win32::Foundation::HWND, caption: O
         2
     });
     // the border; a hairline on the flat styles, the accent ring on Oxid
-    set(34, border.unwrap_or(if s.glass() { p.accent } else { p.line }));
+    set(34, border.unwrap_or(if s.glass() { rim_ink() } else { p.line }));
     // the caption; on Oxid it takes a tint of the accent so the top bar reads as part of the frosted frame
     set(35, caption.unwrap_or(if s.glass() { mix(p.bg, p.accent, 0.14) } else { p.bg }));
     set(36, p.text); // the caption text

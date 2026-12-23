@@ -25,13 +25,15 @@ use windows::{
     core::{Interface, Result},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, RECT},
-    Graphics::{
-        Dwm::DwmFlush,
-        Gdi::{ClientToScreen, *},
-    },
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::{ClientToScreen, *},
     System::LibraryLoader::{GetProcAddress, LoadLibraryExW},
-    UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetClientRect, IsWindow, SetWindowDisplayAffinity},
+    UI::{
+        Shell::{DefSubclassProc, SetWindowSubclass},
+        WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetClientRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetWindowDisplayAffinity, WM_NCDESTROY,
+        },
+    },
 };
 
 // ---- capture: DXGI Desktop Duplication ----
@@ -63,7 +65,9 @@ fn fresh() {
 }
 
 /// The composed desktop of `(left, top, w, h)`, row by row (BGRA in a u32 each), or None when duplication is unavailable.
-fn capture(left: i32, top: i32, w: i32, h: i32) -> Option<Vec<u32>> {
+/// `poll`: a backdrop watch (see `worker`) - a frame newer than `fresh` is waited for at most about 12 ms, so the
+/// watch never holds anything up; otherwise up to half a second.
+fn capture(left: i32, top: i32, w: i32, h: i32, poll: bool) -> Option<Vec<u32>> {
     if w <= 0 || h <= 0 {
         return None;
     }
@@ -96,10 +100,21 @@ fn capture(left: i32, top: i32, w: i32, h: i32) -> Option<Vec<u32>> {
             // The first frame after DuplicateOutput is the whole screen as it is; some drivers announce an empty one
             // first. After `fresh` the frame must be newer than the change, or the copy would still show the old one.
             let mut got = false;
-            for _ in 0..(if want_new { 8 } else { 1 }) {
-                if unsafe { update(o, if want_new { 60 } else { 0 }) } {
-                    got = true;
-                    break;
+            if want_new && poll {
+                let t0 = std::time::Instant::now();
+                while t0.elapsed() < Duration::from_millis(12) {
+                    if unsafe { update(o, 0) } {
+                        got = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            } else {
+                for _ in 0..(if want_new { 8 } else { 1 }) {
+                    if unsafe { update(o, if want_new { 60 } else { 0 }) } {
+                        got = true;
+                        break;
+                    }
                 }
             }
             if o.last.is_none() || (want_new && !got) {
@@ -289,14 +304,15 @@ unsafe fn grab_gdi(left: i32, top: i32, w: i32, h: i32) -> Vec<u32> {
 // ---- the frosted picture ----
 
 /// Blur (box blur twice, at 1/8 size) and tint `src` with the style's background and a faint accent light from the
-/// top. Returns `w * h` opaque pixels.
+/// top. Integer arithmetic: this runs whenever the desktop behind the window changes, so it has to stay a couple of
+/// milliseconds for a full window. Returns `w * h` opaque pixels.
 fn frost(src: &[u32], w: usize, h: usize) -> Vec<u32> {
     let p = crate::style::pal();
     let light = crate::style::style().light();
     let (bg, accent) = (p.bg, p.accent);
     const S: usize = 8;
     let (sw, sh) = (w.div_ceil(S).max(1), h.div_ceil(S).max(1));
-    let mut small = vec![[0f32; 3]; sw * sh];
+    let mut small = vec![[0u32; 3]; sw * sh];
     for sy in 0..sh {
         for sx in 0..sw {
             let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
@@ -310,17 +326,17 @@ fn frost(src: &[u32], w: usize, h: usize) -> Vec<u32> {
                 }
             }
             if n > 0 {
-                small[sy * sw + sx] = [r as f32 / n as f32, g as f32 / n as f32, b as f32 / n as f32];
+                small[sy * sw + sx] = [r / n, g / n, b / n];
             }
         }
     }
     const RAD: i32 = 2;
-    let span = (2 * RAD + 1) as f32;
+    let span = (2 * RAD + 1) as u32;
     for _ in 0..2 {
         let mut tmp = small.clone();
         for y in 0..sh {
             for x in 0..sw {
-                let (mut r, mut g, mut b) = (0f32, 0f32, 0f32);
+                let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
                 for dx in -RAD..=RAD {
                     let xx = (x as i32 + dx).clamp(0, sw as i32 - 1) as usize;
                     let c = small[y * sw + xx];
@@ -334,7 +350,7 @@ fn frost(src: &[u32], w: usize, h: usize) -> Vec<u32> {
         let mut tmp2 = tmp.clone();
         for y in 0..sh {
             for x in 0..sw {
-                let (mut r, mut g, mut b) = (0f32, 0f32, 0f32);
+                let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
                 for dy in -RAD..=RAD {
                     let yy = (y as i32 + dy).clamp(0, sh as i32 - 1) as usize;
                     let c = tmp[yy * sw + x];
@@ -348,52 +364,55 @@ fn frost(src: &[u32], w: usize, h: usize) -> Vec<u32> {
         small = tmp2;
     }
     // COLORREF is 0x00BBGGRR
-    let (br, bgc, bb) = ((bg & 255) as f32, ((bg >> 8) & 255) as f32, ((bg >> 16) & 255) as f32);
-    let (ar, ag, ab) = ((accent & 255) as f32, ((accent >> 8) & 255) as f32, ((accent >> 16) & 255) as f32);
-    let tint = if light { 0.36 } else { 0.26 }; // how much of the blurred desktop shows through the style's background
-    let sample = |fx: f32, fy: f32| -> [f32; 3] {
-        let fx = fx.clamp(0.0, (sw - 1) as f32);
-        let fy = fy.clamp(0.0, (sh - 1) as f32);
-        let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
-        let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
-        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-        let (a, b, c, d) = (small[y0 * sw + x0], small[y0 * sw + x1], small[y1 * sw + x0], small[y1 * sw + x1]);
-        let mut o = [0f32; 3];
-        for i in 0..3 {
-            let top = a[i] + (b[i] - a[i]) * tx;
-            let bot = c[i] + (d[i] - c[i]) * tx;
-            o[i] = top + (bot - top) * ty;
-        }
-        o
+    let base = [(bg >> 16 & 255) as i32, (bg >> 8 & 255) as i32, (bg & 255) as i32];
+    let lit = [(accent >> 16 & 255) as i32, (accent >> 8 & 255) as i32, (accent & 255) as i32];
+    let tint = if light { 92 } else { 66 }; // of 256: how much of the blurred desktop shows through the style's background
+    let tint_i = 256 - tint;
+    // bilinear taps: (index, index+1, weight 0..256) per output column and row
+    let taps = |n: usize, sn: usize| -> Vec<(usize, usize, i32)> {
+        (0..n)
+            .map(|i| {
+                let f = ((i as i32 * 2 + 1) * 256 - S as i32 * 256) / (2 * S as i32);
+                let f = f.clamp(0, (sn as i32 - 1) * 256);
+                let i0 = (f >> 8) as usize;
+                (i0, (i0 + 1).min(sn - 1), f & 255)
+            })
+            .collect()
     };
+    let xs = taps(w, sw);
+    let ys = taps(h, sh);
     let mut out = vec![0u32; w * h];
-    for y in 0..h {
-        let fy = (y as f32 + 0.5) / S as f32 - 0.5;
-        let t = 1.0 - y as f32 / h as f32;
-        let glow = 0.05 * t * t; // a faint accent light from the top
-        for x in 0..w {
-            let c = sample((x as f32 + 0.5) / S as f32 - 0.5, fy);
-            let mut rgb = [0f32; 3];
-            for i in 0..3 {
-                let base = [br, bgc, bb][i];
-                let lit = [ar, ag, ab][i];
-                let v = base + (c[i] - base) * tint;
-                rgb[i] = v + (lit - v) * glow;
+    for (y, &(y0, y1, wy)) in ys.iter().enumerate() {
+        let (r0, r1) = (y0 * sw, y1 * sw);
+        let t = 256 - (y * 256 / h) as i32;
+        let glow = t * t * 14 / (256 * 256); // of 256: a faint accent light from the top
+        let glow_i = 256 - glow;
+        let dst = &mut out[y * w..(y + 1) * w];
+        for (x, &(x0, x1, wx)) in xs.iter().enumerate() {
+            let (a, b, c, d) = (small[r0 + x0], small[r0 + x1], small[r1 + x0], small[r1 + x1]);
+            let mut px = 0xFF00_0000u32;
+            for k in 0..3 {
+                let top = a[k] as i32 * (256 - wx) + b[k] as i32 * wx;
+                let bot = c[k] as i32 * (256 - wx) + d[k] as i32 * wx;
+                let s = (top * (256 - wy) + bot * wy) >> 16; // 0..255
+                let v = (base[k] * tint_i + s * tint) >> 8;
+                let v = (v * glow_i + lit[k] * glow) >> 8;
+                px |= (v.clamp(0, 255) as u32) << (16 - 8 * k);
             }
-            out[y * w + x] = 0xFF00_0000
-                | ((rgb[0].clamp(0.0, 255.0) as u32) << 16)
-                | ((rgb[1].clamp(0.0, 255.0) as u32) << 8)
-                | (rgb[2].clamp(0.0, 255.0) as u32);
+            dst[x] = px;
         }
     }
     out
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Entry {
     w: i32,
     h: i32,
+    rx: i32, // where the painted rect sits in the client area
+    ry: i32,
     px: Vec<u32>,
+    src: Vec<u32>, // the desktop copy the frosted picture was made from
     stale: bool,
     hwnd: isize,
     top: isize, // the top-level window (hidden from captures while its backdrop is copied)
@@ -416,28 +435,55 @@ pub fn refresh(hwnd: HWND) {
     });
 }
 
-/// Paints the frosted desktop behind `hwnd` into `dc` over `r` (the window's client area, device pixels).
+/// Paints the frosted desktop behind `hwnd` into `dc` over `r` (device pixels, in the client area).
+/// The first call also puts the window under the real-time watch (see `worker`): the backdrop behind it is copied
+/// again in the background and, when it changed, frosted and repainted - the UI thread never waits for a copy.
 pub unsafe fn paint(hwnd: HWND, dc: HDC, r: RECT) {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if w <= 0 || h <= 0 {
         return;
     }
+    let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let top = if top.is_null() { hwnd } else { top };
+    unsafe { live(hwnd, top, r.left, r.top, w, h) };
     CACHE.with(|c| {
         let mut cache = c.borrow_mut();
-        if cache.len() > 8 {
+        if cache.len() > 16 {
             cache.retain(|&k, _| unsafe { IsWindow(k as HWND) != 0 });
         }
-        let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
-        let top = if top.is_null() { hwnd } else { top };
+        let n = (w * h) as usize;
         let e = cache.entry(hwnd as isize).or_default();
         e.hwnd = hwnd as isize;
         e.top = top as isize;
-        if e.stale || e.w != w || e.h != h || e.px.len() != (w * h) as usize {
+        // a freshly frosted picture from the watch
+        if let Some((pw, ph, px)) = RESULT.get().and_then(|m| m.lock().ok()).and_then(|mut m| m.remove(&(hwnd as isize))) {
+            if pw == w && ph == h && px.len() == n && e.rx == r.left && e.ry == r.top {
+                e.w = w;
+                e.h = h;
+                e.px = px;
+                e.stale = false;
+            }
+        }
+        if e.stale || e.w != w || e.h != h || e.rx != r.left || e.ry != r.top || e.px.len() != n {
             e.w = w;
             e.h = h;
+            e.rx = r.left;
+            e.ry = r.top;
             let p = crate::style::pal();
             let flat = 0xFF00_0000 | (p.bg & 255) << 16 | (p.bg & 0xFF00) | (p.bg >> 16 & 255);
-            e.px = frosted(hwnd, w, h).unwrap_or_else(|| vec![flat; (w * h) as usize]);
+            match capture_src(hwnd, r.left, r.top, w, h, false) {
+                Some(src) => {
+                    // the same desktop behind the window as last time: the frosted picture already stands
+                    if e.src != src || e.px.len() != n {
+                        e.px = frost(&src, w as usize, h as usize);
+                        e.src = src;
+                    }
+                }
+                None => {
+                    e.px = vec![flat; n];
+                    e.src.clear();
+                }
+            }
             e.stale = false;
         }
         let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
@@ -446,23 +492,228 @@ pub unsafe fn paint(hwnd: HWND, dc: HDC, r: RECT) {
     });
 }
 
-/// Copies the desktop behind the client area of `hwnd`, frosts it, or None when neither duplication nor GDI gave a copy.
-fn frosted(hwnd: HWND, w: i32, h: i32) -> Option<Vec<u32>> {
-    let mut origin = POINT { x: 0, y: 0 };
-    let mut cr: RECT = unsafe { std::mem::zeroed() };
-    unsafe { GetClientRect(hwnd, &mut cr) };
-    unsafe { ClientToScreen(hwnd, &mut origin) };
+/// Draws the Oxid glass rim over a finished frame: a soft light edge that follows the window's rounded corners (the
+/// dock's glass edge), brighter at the top, with a faint inner glow. Other styles and maximized windows keep their
+/// own frame.
+pub unsafe fn rim(hwnd: HWND, dc: HDC, r: RECT) {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    if crate::style::style() != crate::style::Style::Mac || unsafe { IsZoomed(hwnd) } != 0 {
+        return;
+    }
+    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    if w < 8.0 || h < 8.0 {
+        return;
+    }
+    let p = crate::style::pal();
+    let dpi = (unsafe { GetDeviceCaps(dc, LOGPIXELSX as i32) }).max(96) as f32;
+    let s = |v: f32| v * dpi / 96.0;
+    let rad = if crate::style::glass_cfg().round == 0 { 0.0 } else { (s(8.0) - 0.75).max(0.0) };
+    let (x, y, w, h) = (r.left as f32 + 0.5, r.top as f32 + 0.5, w - 1.0, h - 1.0);
+    let argb = |c: u32, a: f32| ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255);
+    let mix = |a: u32, b: u32, t: f32| -> u32 {
+        let ch = |sh: u32| (((a >> sh & 255) as f32 * (1.0 - t) + (b >> sh & 255) as f32 * t) as u32) & 255;
+        ch(0) | ch(8) << 8 | ch(16) << 16
+    };
+    unsafe {
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
+        if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+            return;
+        }
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+        let mut path: *mut GpPath = std::ptr::null_mut();
+        GdipCreatePath(FillModeAlternate, &mut path);
+        let d = rad * 2.0;
+        if d > 0.5 {
+            GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+            GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+            GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+            GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+            GdipClosePathFigure(path);
+        } else {
+            GdipAddPathRectangle(path, x, y, w, h);
+        }
+        // the faint inner glow first, so the light edge stays crisp on top of it
+        let mut glow: *mut GpPen = std::ptr::null_mut();
+        GdipCreatePen1(argb(p.accent, 0.10), s(3.2), UnitPixel, &mut glow);
+        GdipDrawPath(g, glow, path);
+        GdipDeletePen(glow);
+        // the light edge: a vertical gradient, brighter at the top like light on the dock's glass
+        let top = argb(mix(p.accent, p.text, 0.55), 0.62);
+        let bot = argb(mix(p.accent, p.bg, 0.25), 0.30);
+        let mut br: *mut GpLineGradient = std::ptr::null_mut();
+        GdipCreateLineBrushI(&Point { X: 0, Y: r.top }, &Point { X: 0, Y: r.bottom }, top, bot, WrapModeTileFlipXY, &mut br);
+        let mut pen: *mut GpPen = std::ptr::null_mut();
+        GdipCreatePen2(br as *mut GpBrush, s(1.15), UnitPixel, &mut pen);
+        GdipDrawPath(g, pen, path);
+        GdipDeletePen(pen);
+        GdipDeleteBrush(br as *mut GpBrush);
+        GdipDeletePath(path);
+        GdipDeleteGraphics(g);
+    }
+}
+
+/// Copies the desktop behind the client rect `(rx, ry, w, h)` of `hwnd`, or None when neither duplication nor GDI
+/// gave a copy. `poll`: bounded wait, for the background watch.
+fn capture_src(hwnd: HWND, rx: i32, ry: i32, w: i32, h: i32, poll: bool) -> Option<Vec<u32>> {
+    let mut origin = POINT { x: rx, y: ry };
     // the top-level window must not be in the copy of what is behind it (screenshots and screen sharing still show it)
     let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
     let top = if top.is_null() { hwnd } else { top };
+    unsafe { ClientToScreen(hwnd, &mut origin) };
     unsafe { SetWindowDisplayAffinity(top, 0x11) };
-    unsafe { DwmFlush() };
+    // the window hid itself from captures: wait for the composition that leaves it out
+    unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
     fresh();
-    let mut px = capture(origin.x, origin.y, w, h);
-    if px.is_none() {
+    let mut px = capture(origin.x, origin.y, w, h, poll);
+    if px.is_none() && !poll {
         px = Some(unsafe { grab_gdi(origin.x, origin.y, w, h) });
     }
     unsafe { SetWindowDisplayAffinity(top, 0) };
-    let src = px?;
-    Some(frost(&src, w as usize, h as usize))
+    px
+}
+
+// ---- real-time watch ----
+//
+// The desktop behind an app window is hidden by the window itself, so DXGI's dirty rectangles (they only cover what
+// is visible on screen) cannot say whether it changed. A background thread therefore copies the desktop behind each
+// window that paints glass again every tick (the window hides itself from that copy for a moment), compares it with
+// the last copy and, when it changed, frosts it and asks the window to repaint. The UI thread only blits the ready
+// picture: no copy, no blur and no wait on it, so animations and hover stay smooth. A static desktop costs one copy
+// and a compare per tick in that one background thread.
+
+const TICK_MS: u64 = 70; // ~14 looks a second
+const SUBCLASS_ID: usize = 0x474C;
+
+#[derive(Clone, Copy)]
+struct Watch {
+    hwnd: isize,
+    top: isize,
+    rx: i32,
+    ry: i32,
+    w: i32,
+    h: i32,
+}
+
+static WATCH: std::sync::Mutex<Vec<Watch>> = std::sync::Mutex::new(Vec::new());
+static RESULT: std::sync::OnceLock<std::sync::Mutex<HashMap<isize, (i32, i32, Vec<u32>)>>> = std::sync::OnceLock::new();
+static WORKER: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Puts the painted window under the watch (once) and keeps its rect up to date.
+unsafe fn live(hwnd: HWND, top: HWND, rx: i32, ry: i32, w: i32, h: i32) {
+    let now = Watch { hwnd: hwnd as isize, top: top as isize, rx, ry, w, h };
+    let added = {
+        let mut list = WATCH.lock().unwrap();
+        match list.iter_mut().find(|x| x.hwnd == now.hwnd) {
+            Some(x) => {
+                *x = now;
+                false
+            }
+            None => {
+                list.push(now);
+                true
+            }
+        }
+    };
+    if added {
+        unsafe { SetWindowSubclass(hwnd, Some(glass_proc), SUBCLASS_ID, 0) };
+        WORKER.get_or_init(|| {
+            std::thread::Builder::new().name("winrust-glass".into()).spawn(worker).ok();
+        });
+    }
+}
+
+unsafe extern "system" fn glass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        if let Ok(mut list) = WATCH.lock() {
+            list.retain(|x| x.hwnd != hwnd as isize);
+        }
+        if let Some(m) = RESULT.get() {
+            if let Ok(mut m) = m.lock() {
+                m.remove(&(hwnd as isize));
+            }
+        }
+        CACHE.with(|c| c.borrow_mut().remove(&(hwnd as isize)));
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+}
+
+fn worker() {
+    let mut last: HashMap<isize, Vec<u32>> = HashMap::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(TICK_MS));
+        let watches: Vec<Watch> = match WATCH.lock() {
+            Ok(l) => l.clone(),
+            Err(_) => continue,
+        };
+        if watches.is_empty() {
+            last.clear();
+            continue;
+        }
+        // one copy per top-level window serves all of its panes
+        let mut tops: Vec<(isize, Vec<Watch>)> = Vec::new();
+        for w in watches {
+            match tops.iter_mut().find(|(t, _)| *t == w.top) {
+                Some((_, v)) => v.push(w),
+                None => tops.push((w.top, vec![w])),
+            }
+        }
+        for (top, panes) in tops {
+            let top = top as HWND;
+            if unsafe { IsWindow(top) == 0 || IsWindowVisible(top) == 0 || IsIconic(top) != 0 } {
+                continue;
+            }
+            let mut cr: RECT = unsafe { std::mem::zeroed() };
+            unsafe { GetClientRect(top, &mut cr) };
+            if cr.right <= 0 || cr.bottom <= 0 {
+                continue;
+            }
+            let mut org = POINT { x: 0, y: 0 };
+            unsafe { ClientToScreen(top, &mut org) };
+            let t0 = std::time::Instant::now();
+            unsafe { SetWindowDisplayAffinity(top, 0x11) };
+            fresh();
+            let shot = capture(org.x, org.y, cr.right, cr.bottom, true);
+            unsafe { SetWindowDisplayAffinity(top, 0) };
+            if let Some(f) = std::env::var_os("WR_GLASS_DEBUG") {
+                use std::io::Write;
+                if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
+                    let _ = writeln!(o, "tick top={top:?} ok={} {:.1}ms panes={}", shot.is_some(), t0.elapsed().as_secs_f32() * 1000.0, panes.len());
+                }
+            }
+            let Some(shot) = shot else { continue };
+            for p in panes {
+                let hw = p.hwnd as HWND;
+                if unsafe { IsWindow(hw) == 0 } {
+                    continue;
+                }
+                let mut pp = POINT { x: p.rx, y: p.ry };
+                unsafe { ClientToScreen(hw, &mut pp) };
+                let (ox, oy) = (pp.x - org.x, pp.y - org.y);
+                if ox < 0 || oy < 0 || ox + p.w > cr.right || oy + p.h > cr.bottom {
+                    continue;
+                }
+                let mut slice = Vec::with_capacity((p.w * p.h) as usize);
+                for y in 0..p.h {
+                    let s = ((oy + y) * cr.right + ox) as usize;
+                    slice.extend_from_slice(&shot[s..s + p.w as usize]);
+                }
+                if last.get(&p.hwnd).is_some_and(|l| *l == slice) {
+                    continue;
+                }
+                if let Some(f) = std::env::var_os("WR_GLASS_DEBUG") {
+                    use std::io::Write;
+                    if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
+                        let _ = writeln!(o, "  changed hwnd={:?} {}x{}", p.hwnd as HWND, p.w, p.h);
+                    }
+                }
+                let px = frost(&slice, p.w as usize, p.h as usize);
+                last.insert(p.hwnd, slice);
+                if let Ok(mut m) = RESULT.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock() {
+                    m.insert(p.hwnd, (p.w, p.h, px));
+                }
+                unsafe { InvalidateRect(hw, std::ptr::null(), 0) };
+            }
+        }
+    }
 }

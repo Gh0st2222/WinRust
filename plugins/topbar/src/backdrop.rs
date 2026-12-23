@@ -106,6 +106,114 @@ pub(crate) fn capture(left: i32, top: i32, w: i32, h: i32) -> Option<Vec<u32>> {
     })
 }
 
+fn hit(r: &RECT, area: &RECT) -> bool {
+    r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top
+}
+
+/// True when the desktop inside `(left, top, w, h)` changed since the last look (DXGI dirty / moved rectangles);
+/// the new frame is taken into the cache so the next capture needs no second frame. Costs almost nothing while the
+/// desktop rests: AcquireNextFrame just answers WAIT_TIMEOUT then.
+/// `exclude`: a rect (the bar itself) whose own changes do not count: only what shows around it does.
+pub(crate) fn changed_in(left: i32, top: i32, w: i32, h: i32, exclude: Option<(i32, i32, i32, i32)>) -> bool {
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    let inside = |r: &RECT| -> bool {
+        match exclude {
+            Some((ex, ey, ew, eh)) => r.left >= ex && r.top >= ey && r.right <= ex + ew && r.bottom <= ey + eh,
+            None => false,
+        }
+    };
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if st.dead {
+            return false;
+        }
+        if !st.built {
+            st.built = true;
+            match build() {
+                Some(o) => st.outs = o,
+                None => {
+                    st.dead = true;
+                    return false;
+                }
+            }
+        }
+        let area = RECT { left, top, right: left + w, bottom: top + h };
+        let mut changed = false;
+        for o in st.outs.iter_mut() {
+            if !hit(&area, &o.desktop) {
+                continue;
+            }
+            if o.frames.is_none() {
+                if o.tried.elapsed() > Duration::from_millis(250) {
+                    o.tried = Instant::now();
+                    let (mw, mh) = ((o.desktop.right - o.desktop.left) as u32, (o.desktop.bottom - o.desktop.top) as u32);
+                    o.frames = unsafe { o.output.DuplicateOutput(&o.device) }.ok().filter(|f| {
+                        let d = unsafe { f.GetDesc().ModeDesc };
+                        (d.Width, d.Height) == (mw, mh)
+                    });
+                }
+                continue;
+            }
+            let frames = o.frames.clone().unwrap();
+            let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
+            let Err(e) = (unsafe { frames.AcquireNextFrame(0, &mut info, &mut res) }) else {
+                if info.LastPresentTime != 0 {
+                    let mut touched = true;
+                    let local = RECT { left: area.left - o.desktop.left, top: area.top - o.desktop.top, right: area.right - o.desktop.left, bottom: area.bottom - o.desktop.top };
+                    if info.TotalMetadataBufferSize > 0 {
+                        let mut rects: Vec<RECT> = vec![RECT::default(); info.TotalMetadataBufferSize as usize / size_of::<RECT>() + 2];
+                        let mut got = 0u32;
+                        if unsafe { frames.GetFrameDirtyRects((rects.len() * size_of::<RECT>()) as u32, rects.as_mut_ptr(), &mut got) }.is_ok() && got > 0 {
+                            let n = (got as usize / size_of::<RECT>()).min(rects.len());
+                            touched = rects[..n].iter().any(|r| !inside(r) && (hit(r, &local) || hit(r, &area)));
+                        }
+                        if !touched {
+                            let mut moves: Vec<DXGI_OUTDUPL_MOVE_RECT> = vec![DXGI_OUTDUPL_MOVE_RECT::default(); info.TotalMetadataBufferSize as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>() + 2];
+                            let mut mgot = 0u32;
+                            if unsafe { frames.GetFrameMoveRects((moves.len() * size_of::<DXGI_OUTDUPL_MOVE_RECT>()) as u32, moves.as_mut_ptr(), &mut mgot) }.is_ok() && mgot > 0 {
+                                let n = (mgot as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>()).min(moves.len());
+                                touched = moves[..n].iter().any(|mv| {
+                                    let d = mv.DestinationRect;
+                                    let src = RECT { left: mv.SourcePoint.x, top: mv.SourcePoint.y, right: mv.SourcePoint.x + (d.right - d.left), bottom: mv.SourcePoint.y + (d.bottom - d.top) };
+                                    !inside(&d) && (hit(&d, &local) || hit(&d, &area)) || !inside(&src) && (hit(&src, &local) || hit(&src, &area))
+                                });
+                            }
+                        }
+                    }
+                    if let Some(t) = res.and_then(|r: IDXGIResource| r.cast::<ID3D11Texture2D>().ok()) {
+                        let (mw, mh) = ((o.desktop.right - o.desktop.left) as u32, (o.desktop.bottom - o.desktop.top) as u32);
+                        let fits = o.last.as_ref().is_some_and(|l| {
+                            let mut d = D3D11_TEXTURE2D_DESC::default();
+                            unsafe { l.GetDesc(&mut d) };
+                            (d.Width, d.Height) == (mw, mh)
+                        });
+                        if !fits {
+                            o.last = unsafe { plain_texture(&o.device, mw, mh) }.ok();
+                        }
+                        if let Some(last) = &o.last {
+                            let all = D3D11_BOX { left: 0, top: 0, front: 0, right: mw, bottom: mh, back: 1 };
+                            unsafe { o.ctx.CopySubresourceRegion(last, 0, 0, 0, 0, &t, 0, Some(&all)) };
+                        }
+                    }
+                    changed |= touched;
+                }
+                if unsafe { frames.ReleaseFrame() }.is_err() {
+                    o.frames = None;
+                    o.tried = Instant::now();
+                }
+                continue;
+            };
+            if e.code() != DXGI_ERROR_WAIT_TIMEOUT {
+                o.frames = None;
+                o.tried = Instant::now();
+            }
+        }
+        changed
+    })
+}
+
 unsafe fn create_device(adapter: &IDXGIAdapter1) -> Option<(ID3D11Device, ID3D11DeviceContext)> {
     // looked up by hand: the bar must not load Direct3D at every start
     let dll = unsafe { LoadLibraryExW(crate::wide("d3d11.dll").as_ptr(), std::ptr::null_mut(), 0x800) };

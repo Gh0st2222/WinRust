@@ -154,7 +154,9 @@ pub(super) unsafe fn frame(hwnd: HWND) {
     let t = theme();
     // the caption is one surface with the sidebar; on Oxid both take the accent ring
     let (cap, line) = winrust_common::style::frame_ink(t.side, t.sep);
-    unsafe { winrust_common::style::apply_frame(hwnd, Some(cap), Some(line)) };
+    // in Oxid the app draws the glass rim itself (glass::rim): DWM's flat ring is switched off
+    let border = if winrust_common::style::style().glass() { 0xFFFF_FFFE } else { line };
+    unsafe { winrust_common::style::apply_frame(hwnd, Some(cap), Some(border)) };
     // the window's own scrollbar is drawn by Windows: dark theme for dark styles, it stays light otherwise
     let sb = if winrust_common::style::style().light() { "Explorer" } else { "DarkMode_Explorer" };
     unsafe { SetWindowTheme(hwnd, wide(sb).as_ptr(), std::ptr::null()) };
@@ -312,31 +314,30 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         let (cw, ch) = (rc.right, rc.bottom);
         let mem = CreateCompatibleDC(dc);
         let (bmp, kept) = SURFACE.with(|c| match c.get() {
-            Some((bmp, w, h)) if (w, h) == (cw, full.bottom) => (bmp, true),
+            Some((bmp, w, h)) if (w, h) == (cw, ch) => (bmp, true),
             _ => {
                 if let Some((old, ..)) = c.get() {
                     DeleteObject(old as _);
                 }
-                let bmp = CreateCompatibleBitmap(dc, cw, full.bottom);
-                c.set(Some((bmp, cw, full.bottom)));
+                let bmp = CreateCompatibleBitmap(dc, cw, ch);
+                c.set(Some((bmp, cw, ch)));
                 (bmp, false)
             }
         });
         let old = SelectObject(mem, bmp);
         let t = theme();
-        // Oxid: the frosted desktop behind the window is the background, cards and the sidebar are drawn over it
+        // Oxid: the frosted desktop behind the window is the background, cards and the sidebar are drawn over it.
+        // The glass is made for the whole client into a surface of its own; the content gets the part that lies
+        // behind it (rows tb..), so the glass runs through the title bar and the body without a seam.
         let glass = winrust_common::style::style().glass();
-        // the title bar's strip of the glass, kept while the content is drawn over the same surface
-        let mut strip: (HDC, HBITMAP, HGDIOBJ) = (null_mut(), null_mut(), null_mut());
-        if glass {
-            winrust_common::glass::paint(hwnd, mem, full);
-            if tb > 0 && full.bottom > 0 {
-                let tdc = CreateCompatibleDC(dc);
-                let tbmp = CreateCompatibleBitmap(dc, cw.max(1), tb);
-                let told = SelectObject(tdc, tbmp);
-                BitBlt(tdc, 0, 0, cw, tb, mem, 0, 0, SRCCOPY);
-                strip = (tdc, tbmp, told);
-            }
+        let mut fdc: (HDC, HBITMAP, HGDIOBJ) = (null_mut(), null_mut(), null_mut());
+        if glass && full.bottom > 0 {
+            let fdc_ = CreateCompatibleDC(dc);
+            let fbmp = CreateCompatibleBitmap(dc, cw.max(1), full.bottom);
+            let fold = SelectObject(fdc_, fbmp);
+            winrust_common::glass::paint(hwnd, fdc_, full);
+            BitBlt(mem, 0, 0, cw, ch, fdc_, 0, tb, SRCCOPY);
+            fdc = (fdc_, fbmp, fold);
         }
         let card_on = |r: RECT, color: u32, d: i32| {
             if glass {
@@ -806,21 +807,25 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
             }
         });
-        // the content at its place below the bar, then the bar over the top (the glass strip in Oxid, else the caption colour)
+        // the content at its place below the bar, then the bar over the top (the glass itself in Oxid, else the
+        // caption colour), then the glass rim along the rounded window edge
         BitBlt(dc, 0, tb, cw, ch, mem, 0, 0, SRCCOPY);
+        let (fdc_, fbmp, fold) = fdc;
         if tb > 0 {
             let mut fonts = [0isize; 6];
             APP.with_borrow(|a| fonts = a.fonts);
-            let (tdc, tbmp, told) = strip;
-            if !tdc.is_null() {
-                titlebar::paint(hwnd, tdc, cw, tb, &t, fonts, true);
-                BitBlt(dc, 0, 0, cw, tb, tdc, 0, 0, SRCCOPY);
-                SelectObject(tdc, told);
-                DeleteObject(tbmp as _);
-                DeleteDC(tdc);
+            if !fdc_.is_null() {
+                BitBlt(dc, 0, 0, cw, tb, fdc_, 0, 0, SRCCOPY);
+                titlebar::paint(hwnd, dc, cw, tb, &t, fonts, true);
             } else {
                 titlebar::paint(hwnd, dc, cw, tb, &t, fonts, false);
             }
+        }
+        if !fdc_.is_null() {
+            winrust_common::glass::rim(hwnd, dc, full);
+            SelectObject(fdc_, fold);
+            DeleteObject(fbmp as _);
+            DeleteDC(fdc_);
         }
         SelectObject(mem, old);
         DeleteDC(mem);

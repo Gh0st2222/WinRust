@@ -1080,8 +1080,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // the dock's glass follows what is behind it (an animated wallpaper, a window dragged under the bar): the
             // copy is cheap and the GPU only renders again when the pixels changed
             if crate::mac() && i18n::style::style().glass() && IsWindowVisible(hwnd) != 0 && !FULLSCREEN.load(Relaxed) && !DESK_HIDE.load(Relaxed) && HOT.get() == NONE && !fly::any_open() {
-                liquid::refresh(hwnd);
-                InvalidateRect(hwnd, null(), 0);
+                // real time: only when the desktop behind the bar actually changed (a dirty rectangle there)
+                let mut wr: RECT = std::mem::zeroed();
+                GetWindowRect(hwnd, &mut wr);
+                let m = crate::sc(28);
+                if crate::backdrop::changed_in(wr.left - m, wr.top - m, (wr.right - wr.left) + 2 * m, (wr.bottom - wr.top) + 2 * m, Some((wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top))) {
+                    liquid::refresh(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                }
             }
         },
         WM_TIMER if wp == tray::hover::TIMER => tray::hover::show(hwnd),
@@ -1672,7 +1678,7 @@ fn main() {
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
         mac::welcome(); // a first install of Oxid: its welcome page, once
         SetTimer(hwnd, 3, 250, None); // fullscreen watch
-        SetTimer(hwnd, 48, 700, None); // live glass: the wallpaper or a window behind the bar changed
+        SetTimer(hwnd, 48, 60, None); // live glass: the wallpaper or a window behind the bar changed
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // Foreground includes our own popups, so opening Start or another panel dismisses the tray.
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x0003, 0x0003, null_mut(), Some(win_event), 0, 0, 0);
