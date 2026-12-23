@@ -864,7 +864,7 @@ fn inset(rect: RECT, dx: i32, dy: i32) -> RECT {
 }
 
 /// The video surface's own paint: the audio placeholder, the empty hint, or black behind the video.
-fn paint_screen(dc: HDC, rc: RECT) {
+fn paint_screen(h: HWND, dc: HDC, rc: RECT) {
     let c = pal();
     let kind = SCREEN.with_borrow(Clone::clone);
     if kind == ScreenKind::Video {
@@ -872,7 +872,9 @@ fn paint_screen(dc: HDC, rc: RECT) {
         return;
     }
     let sq = style::style().square();
-    if sq || !g::gradient(dc, rc, mix(c.bg, c.accent, 0.07), c.bg) {
+    if style::style().glass() {
+        unsafe { winrust_common::glass::paint(h, dc, rc) };
+    } else if sq || !g::gradient(dc, rc, mix(c.bg, c.accent, 0.07), c.bg) {
         draw::fill(dc, &rc, c.bg);
     }
     let (cx, cy) = (rc.right / 2, rc.bottom / 2);
@@ -1057,10 +1059,14 @@ fn paint_bar(dc: HDC, g: &Geom) {
     });
 }
 
-fn paint_main(dc: HDC, rc: RECT) {
+fn paint_main(h: HWND, dc: HDC, rc: RECT) {
     let c = pal();
     let sq = style::style().square();
-    draw::fill(dc, &rc, c.bg);
+    if style::style().glass() {
+        unsafe { winrust_common::glass::paint(h, dc, rc) };
+    } else {
+        draw::fill(dc, &rc, c.bg);
+    }
     let g = geom();
     if !g.full {
         paint_bar(dc, &g);
@@ -1174,7 +1180,7 @@ unsafe extern "system" fn screen_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
-            draw::paint(h, paint_screen);
+            draw::paint(h, |dc, rc| paint_screen(h, dc, rc));
             0
         }
         WM_LBUTTONDOWN => {
@@ -1222,7 +1228,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             layout(h);
         }
         WM_PAINT => {
-            draw::paint(h, paint_main);
+            draw::paint(h, |dc, rc| paint_main(h, dc, rc));
         }
         WM_ERASEBKGND => {}
         WM_TIMER => {

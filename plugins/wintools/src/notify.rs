@@ -413,7 +413,11 @@ fn controls(h: HWND) -> (RECT, RECT, RECT) {
 fn paint_centre(h: HWND, dc: HDC, r: RECT) {
     let p = pal();
     let (area, pill, clear) = controls(h);
-    draw::fill(dc, &r, p.bg);
+    if winrust_common::style::style().glass() {
+        unsafe { winrust_common::glass::paint(h, dc, r) };
+    } else {
+        draw::fill(dc, &r, p.bg);
+    }
     let title = Font::new("Segoe UI", 18, 600);
     let ui = Font::new("Segoe UI", 10, 400);
     draw::text(dc, t!("Уведомления", "Notifications", tw: "通知", uk: "Сповіщення"), RECT { left: px(24), top: px(14), right: r.right - px(24), bottom: px(62) }, p.text, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);

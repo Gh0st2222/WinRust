@@ -403,8 +403,16 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
             WM_ERASEBKGND => {
                 let mut r: RECT = std::mem::zeroed();
                 GetClientRect(h, &mut r);
-                FillRect(wp as HDC, &r, brush());
+                if style::style().glass() {
+                    // Oxid: the frosted desktop behind the window is the background
+                    winrust_common::glass::paint(h, wp as HDC, r);
+                } else {
+                    FillRect(wp as HDC, &r, brush());
+                }
                 return 1;
+            }
+            WM_ACTIVATE | WM_MOVE | WM_SIZE => {
+                winrust_common::glass::refresh(h);
             }
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
                 SetTextColor(wp as HDC, pal().text);

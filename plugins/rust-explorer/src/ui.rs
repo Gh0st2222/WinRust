@@ -244,6 +244,7 @@ pub unsafe fn restyle(h: HWND) {
     // the window class was registered with the old background brush (shows while a pane resizes)
     let old = SetClassLongPtrW(h, GCLP_HBRBACKGROUND, CreateSolidBrush(pal().bg) as isize);
     DeleteObject(old as HGDIOBJ);
+    winrust_common::glass::refresh(h);
     RedrawWindow(h, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
@@ -1921,9 +1922,14 @@ unsafe fn paint_chrome(hwnd: HWND) {
     BUSY.set(false);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp);
-    let bg = CreateSolidBrush(pal().bg);
-    FillRect(dc, &cr, bg);
-    DeleteObject(bg);
+    if winrust_common::style::style().glass() {
+        // Oxid: the frosted desktop behind the window is the background
+        winrust_common::glass::paint(hwnd, dc, cr);
+    } else {
+        let bg = CreateSolidBrush(pal().bg);
+        FillRect(dc, &cr, bg);
+        DeleteObject(bg);
+    }
     winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let l = layout(cr.right, labels.len());
@@ -2120,9 +2126,13 @@ pub unsafe fn paint_status(h: HWND) {
     }
 
     let strip = rc(0, cr.bottom - sc(STATUS_H), cr.right, cr.bottom);
-    let bg = CreateSolidBrush(pal().bg);
-    FillRect(dc, &strip, bg);
-    DeleteObject(bg);
+    if winrust_common::style::style().glass() {
+        winrust_common::glass::paint(h, dc, strip);
+    } else {
+        let bg = CreateSolidBrush(pal().bg);
+        FillRect(dc, &strip, bg);
+        DeleteObject(bg);
+    }
     winrust_common::style::backdrop(dc, strip, sc(100) as f32 / 100.0);
     fill(dc, rc(0, strip.top, cr.right, strip.top + 1), pal().line, 0); // hairline above the status line
     let snap = ST.with(|c| {
@@ -3039,9 +3049,14 @@ unsafe fn paint_nav(hwnd: HWND) {
     BUSY.set(false);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right.max(1), cr.bottom.max(1)));
     let old = SelectObject(dc, bmp);
-    let bg = CreateSolidBrush(pal().bg);
-    FillRect(dc, &cr, bg);
-    DeleteObject(bg);
+    if winrust_common::style::style().glass() {
+        // Oxid: the frosted desktop behind the window is the background
+        winrust_common::glass::paint(hwnd, dc, cr);
+    } else {
+        let bg = CreateSolidBrush(pal().bg);
+        FillRect(dc, &cr, bg);
+        DeleteObject(bg);
+    }
     winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let (f_txt, f_head, f_glyph, f_small) = (font(13, 400, ui_face()) as HFONT, font(12, 600, ui_face()) as HFONT, font(16, 400, winrust_common::style::icon_face()) as HFONT, font(11, 400, ui_face()) as HFONT);
