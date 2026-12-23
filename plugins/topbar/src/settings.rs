@@ -1585,11 +1585,15 @@ pub(crate) unsafe fn bar_settings() {
         return;
     }
     WIN.set(h);
+    SETTINGS_HWND.store(h as isize, std::sync::atomic::Ordering::Relaxed);
     frame(h);
     winrust_common::icons::apply(h, 1);
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
 }
+
+/// The settings window, for the glass worker to repaint once the GPU is ready (see liquid::warm).
+pub(crate) static SETTINGS_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// Title bar and border in the style's colours (Windows 11; older Windows keeps its own), as in rust-settings.
 unsafe fn frame(h: HWND) {
@@ -1728,8 +1732,16 @@ unsafe fn paint(h: HWND) {
     let mut cr: RECT = zeroed();
     GetClientRect(h, &mut cr);
     let (cw, ch) = (cr.right, cr.bottom);
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cw, ch));
+    // the Oxid style paints over its glass (liquid.rs): a DIB keeps the pixels for the fast fills below
+    let glass = style().glass();
+    let (dc, bmp, bits) = if glass {
+        let (bmp, bits) = crate::mac::dib(wdc, cw, ch);
+        (CreateCompatibleDC(wdc), bmp, bits)
+    } else {
+        (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cw, ch), null_mut())
+    };
     let old = SelectObject(dc, bmp);
+    let _frame = glass.then(|| crate::liquid::frame(dc, bits, cw, ch));
     SetBkMode(dc, TRANSPARENT as i32);
     let p = pal();
     let (card, side, line) = (card(), mix(p.bg, p.text, 0.03), mix(p.bg, p.text, 0.1));
@@ -1747,9 +1759,17 @@ unsafe fn paint(h: HWND) {
     };
     let mut hits = Vec::new();
     ANIM.set(false);
-    fill(dc, cr, p.bg, 0);
-    winrust_common::style::backdrop(dc, RECT { left: sc(SIDE_W), ..cr }, SCALE.get());
-    fill(dc, RECT { right: sc(SIDE_W), ..cr }, side, 0);
+    if glass {
+        // the window is already on screen: the copy behind it leaves it out, so the glass is the desktop behind it
+        crate::liquid::finish(h, bits, cw, ch);
+        crate::liquid::base(h, bits, cw, ch, 0, crate::liquid::Mat::Bar, false);
+        // the section list is a wash over the glass, not a solid slab
+        crate::liquid::fill(dc, 0.0, 0.0, sc(SIDE_W) as f32, ch as f32, 0.0, side, 0.8);
+    } else {
+        fill(dc, cr, p.bg, 0);
+        winrust_common::style::backdrop(dc, RECT { left: sc(SIDE_W), ..cr }, SCALE.get());
+        fill(dc, RECT { right: sc(SIDE_W), ..cr }, side, 0);
+    }
     fill(dc, RECT { left: sc(SIDE_W), right: sc(SIDE_W) + 1, ..cr }, line, 0);
 
     // the section list
@@ -1861,7 +1881,12 @@ unsafe fn paint(h: HWND) {
         while i < rs.len() && rs[i].live() {
             i += 1;
         }
-        fill(dc, RECT { left: cl, top: y_of(s), right: crt, bottom: y_of(i) }, card, rr(16));
+        let (r, rad) = (RECT { left: cl, top: y_of(s), right: crt, bottom: y_of(i) }, rr(16));
+        // on the glass the run cards are a dark wash, so the blurred desktop shows through them
+        let washed = glass && crate::liquid::fill(dc, r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, rad as f32 / 2.0, card, 0.72);
+        if !washed {
+            fill(dc, r, card, rad);
+        }
     }
     for (i, r) in rs.iter().enumerate() {
         let rc = RECT { left: cl, top: y_of(i), right: crt, bottom: y_of(i + 1) };
@@ -2303,6 +2328,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             autoscroll(h, false, 0, 0);
             KillTimer(h, SLIDE_TIMER);
             SLIDE_T.set(false);
+            SETTINGS_HWND.store(0, std::sync::atomic::Ordering::Relaxed);
             WIN.set(null_mut());
             HITS.set(Vec::new());
             Q.with_borrow_mut(|q| q.clear()); // the next window opens on a section, not on the last search
@@ -2319,6 +2345,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         m if m == i18n::shortcuts::msg() => {
             i18n::shortcuts::reload();
+            InvalidateRect(h, null(), 0);
+        }
+        // back in front over something else: the glass looks at what is behind the window again
+        WM_ACTIVATE if wp != 0 && style().glass() => {
+            crate::liquid::refresh(h);
             InvalidateRect(h, null(), 0);
         }
         _ => return DefWindowProcW(h, msg, wp, lp),

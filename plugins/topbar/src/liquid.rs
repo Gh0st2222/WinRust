@@ -81,8 +81,14 @@ pub(crate) fn warm() {
         hl.step(&mut scene, 1.0 / 60.0, &[]);
         READY.store(true, Relaxed);
         STATE.store(2, Relaxed);
-        // the dock was painted plain so far: now it can be glass
-        unsafe { InvalidateRect(crate::BAR.load(Relaxed) as HWND, std::ptr::null(), 0) };
+        // the dock was painted plain so far: now it can be glass; a settings window opened meanwhile too
+        unsafe {
+            InvalidateRect(crate::BAR.load(Relaxed) as HWND, std::ptr::null(), 0);
+            let s = crate::settings::SETTINGS_HWND.load(Relaxed) as HWND;
+            if !s.is_null() {
+                InvalidateRect(s, std::ptr::null(), 0);
+            }
+        }
         while let Ok((job, reply)) = rx.recv() {
             hl.resize(job.w, job.h, job.ppp);
             scene.next = Some((job.w, job.h, job.bg));
@@ -393,6 +399,11 @@ pub(crate) fn forget(hwnd: HWND) {
 
 unsafe fn grab(r: Area) -> Vec<u32> {
     let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+    // the composed desktop through DXGI Desktop Duplication: a GDI copy can miss or stale GPU-drawn content
+    // (Wallpaper Engine's live wallpaper, video, overlays), which left an old or fake background behind the glass
+    if let Some(px) = crate::backdrop::capture(r.left, r.top, w, h) {
+        return px;
+    }
     let sdc = GetDC(null_mut());
     if sdc.is_null() {
         return vec![0; (w * h) as usize];
@@ -439,6 +450,7 @@ unsafe fn grab_for(hwnd: HWND, shown: bool, r: Area) -> Vec<u32> {
         if !shown {
             windows_sys::Win32::Graphics::Dwm::DwmFlush();
         }
+        crate::backdrop::fresh();
     }
     let px = if shown { grab_behind(hwnd, r) } else { grab(r) };
     if out {
@@ -452,6 +464,7 @@ unsafe fn grab_for(hwnd: HWND, shown: bool, r: Area) -> Vec<u32> {
 unsafe fn grab_behind(hwnd: HWND, r: Area) -> Vec<u32> {
     SetWindowDisplayAffinity(hwnd, 0x11);
     windows_sys::Win32::Graphics::Dwm::DwmFlush();
+    crate::backdrop::fresh();
     let px = grab(r);
     SetWindowDisplayAffinity(hwnd, 0);
     px
@@ -560,7 +573,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
         let (have, shown) = CACHE.with_borrow(|c| {
             c.get(&id).map_or((false, false), |e| {
                 let covers = !e.cap_px.is_empty() && e.cap.left <= need.left && e.cap.right >= need.right && e.cap.top <= need.top && e.cap.bottom >= need.bottom;
-                (covers && !(live && e.stale), e.shown)
+                (covers && !e.stale, e.shown)
             })
         });
         if !have {

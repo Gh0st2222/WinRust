@@ -32,6 +32,7 @@ mod slider; // the sliders' arithmetic, kept pure so it can be tested without Wi
 mod file_manager;
 mod mac; // the macOS style's dock
 mod liquid; // its Liquid Glass, drawn by rust-glass
+mod backdrop; // the desktop behind the glass, through DXGI Desktop Duplication
 mod fade; // the glass going over from one look to the next, pure
 mod quick;
 mod tray;
@@ -1075,6 +1076,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_TIMER if wp == 3 => fs_update(hwnd),
+        WM_TIMER if wp == 48 => {
+            // the dock's glass follows what is behind it (an animated wallpaper, a window dragged under the bar): the
+            // copy is cheap and the GPU only renders again when the pixels changed
+            if crate::mac() && i18n::style::style().glass() && IsWindowVisible(hwnd) != 0 && !FULLSCREEN.load(Relaxed) && !DESK_HIDE.load(Relaxed) && HOT.get() == NONE && !fly::any_open() {
+                liquid::refresh(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
+        },
         WM_TIMER if wp == tray::hover::TIMER => tray::hover::show(hwnd),
         WM_TIMER if wp == 44 => edge_watch(hwnd),
         WM_TIMER if wp == 45 => drop_target::bring_rest(hwnd), // a drag rested on an app button: its first window comes forward
@@ -1663,6 +1672,7 @@ fn main() {
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
         mac::welcome(); // a first install of Oxid: its welcome page, once
         SetTimer(hwnd, 3, 250, None); // fullscreen watch
+        SetTimer(hwnd, 48, 700, None); // live glass: the wallpaper or a window behind the bar changed
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // Foreground includes our own popups, so opening Start or another panel dismisses the tray.
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x0003, 0x0003, null_mut(), Some(win_event), 0, 0, 0);
