@@ -9,7 +9,7 @@ name = "oxid-settings"
 path = "src/main.rs"
 
 [dependencies]
-winrust-common = { path = "../../common" }
+winrust-common = { path = "../../common", features = ["glass"] }
 rust-glass = { path = "../../vendor/rust-glass" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

@@ -34,7 +34,7 @@ use windows_sys::Win32::{
     UI::{
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
-            GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+            GA_ROOT, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
             SetWindowDisplayAffinity, WM_NCDESTROY, WS_EX_TOPMOST,
         },
     },
@@ -343,7 +343,9 @@ unsafe fn grab_gdi(left: i32, top: i32, w: i32, h: i32) -> Vec<u32> {
 /// Blur (box blur twice, at 1/8 size) and tint `src` with the style's background and a faint accent light from the
 /// top. Integer arithmetic: this runs whenever the desktop behind the window changes, so it has to stay a couple of
 /// milliseconds for a full window. Returns `w * h` opaque pixels.
-fn frost(src: &[u32], w: usize, h: usize) -> Vec<u32> {
+/// `top0`/`hh`: the pane's first row and the height of the whole glass it belongs to (the title bar and the body of one
+/// window share the light-from-the-top gradient, so the two panes meet without a seam).
+fn frost_span(src: &[u32], w: usize, h: usize, top0: i32, hh: i32) -> Vec<u32> {
     let p = crate::style::pal();
     let light = crate::style::style().light();
     let (bg, accent) = (p.bg, p.accent);
@@ -421,7 +423,7 @@ fn frost(src: &[u32], w: usize, h: usize) -> Vec<u32> {
     let mut out = vec![0u32; w * h];
     for (y, &(y0, y1, wy)) in ys.iter().enumerate() {
         let (r0, r1) = (y0 * sw, y1 * sw);
-        let t = 256 - (y * 256 / h) as i32;
+        let t = 256 - (((top0 as i64 + y as i64) * 256 / hh.max(1) as i64).clamp(0, 256)) as i32;
         let glow = t * t * 14 / (256 * 256); // of 256: a faint accent light from the top
         let glow_i = 256 - glow;
         let dst = &mut out[y * w..(y + 1) * w];
@@ -444,28 +446,27 @@ fn frost(src: &[u32], w: usize, h: usize) -> Vec<u32> {
 
 #[derive(Default, Clone)]
 struct Entry {
-    w: i32,
+    w: i32, // the window's size when `px` was made
     h: i32,
-    rx: i32, // where the painted rect sits in the client area
+    rx: i32, // where the window was then (screen pixels)
     ry: i32,
-    px: Vec<u32>,
+    px: Vec<u32>, // the frosted picture of the whole window (one blur, one light gradient from its top)
     src: Vec<u32>, // the desktop copy the frosted picture was made from
     stale: bool,
-    hwnd: isize,
-    top: isize, // the top-level window (hidden from captures while its backdrop is copied)
+    top: isize, // the top-level window (hidden from captures while its backdrop is copied); the cache key
 }
 
 thread_local! {
     static CACHE: RefCell<HashMap<isize, Entry>> = RefCell::new(HashMap::new());
+    static SCRATCH: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) }; // pane rows cut from the window picture
 }
 
 /// The backdrop of `hwnd` changed (the window moved, came to the front, the desktop behind it changed). With real-time
 /// glass the watch copies the screen again in the background; otherwise the next `paint` copies it.
-/// `hwnd` may be the painted window itself or its top-level window (a child pane of an app whose whole window moved).
 pub fn refresh(hwnd: HWND) {
     CACHE.with_borrow_mut(|c| {
         for e in c.values_mut() {
-            if e.hwnd == hwnd as isize || e.top == hwnd as isize {
+            if e.top == hwnd as isize {
                 e.stale = true;
             }
         }
@@ -475,6 +476,9 @@ pub fn refresh(hwnd: HWND) {
 /// Paints the frosted desktop behind `hwnd` into `dc` over `r` (device pixels, in the client area).
 /// The first call also puts the window under the real-time watch (see `worker`): the backdrop behind it is copied
 /// again in the background and, when it changed, frosted and repainted - the UI thread never waits for a copy.
+/// The glass picture belongs to the whole top-level window: its title bar, the row under it and the body are
+/// rectangles of that one picture (one blur, one light gradient from the window's top), so they meet without a seam.
+/// `r` is in client pixels; for a bar above the client edge its y is negative.
 pub unsafe fn paint(hwnd: HWND, dc: HDC, r: RECT) {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if w <= 0 || h <= 0 {
@@ -492,21 +496,27 @@ pub unsafe fn paint(hwnd: HWND, dc: HDC, r: RECT) {
     }
     let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
     let top = if top.is_null() { hwnd } else { top };
-    unsafe { live(hwnd, top, r.left, r.top, w, h) };
+    let key = top as isize;
+    unsafe { live(key, top) };
     CACHE.with(|c| {
         let mut cache = c.borrow_mut();
         if cache.len() > 16 {
-            cache.retain(|&k, _| unsafe { IsWindow(k as HWND) != 0 });
+            cache.retain(|_, e| unsafe { IsWindow(e.top as HWND) != 0 });
         }
-        let n = (w * h) as usize;
-        let e = cache.entry(hwnd as isize).or_default();
-        e.hwnd = hwnd as isize;
-        e.top = top as isize;
-        // a freshly frosted picture from the watch
-        if let Some((pw, ph, px)) = RESULT.get().and_then(|m| m.lock().ok()).and_then(|mut m| m.remove(&(hwnd as isize))) {
-            if pw == w && ph == h && px.len() == n {
-                e.w = w;
-                e.h = h;
+        let mut wr: RECT = unsafe { std::mem::zeroed() };
+        unsafe { GetWindowRect(top, &mut wr) };
+        let (ww, wh) = (wr.right - wr.left, wr.bottom - wr.top);
+        if ww <= 0 || wh <= 0 {
+            return;
+        }
+        let n = (ww * wh) as usize;
+        let e = cache.entry(key).or_default();
+        e.top = key;
+        // a freshly frosted picture of the whole window from the watch
+        if let Some((pw, ph, px)) = RESULT.get().and_then(|m| m.lock().ok()).and_then(|mut m| m.remove(&key)) {
+            if pw == ww && ph == wh && px.len() == n {
+                e.w = ww;
+                e.h = wh;
                 e.px = px;
                 e.stale = false;
             }
@@ -517,46 +527,82 @@ pub unsafe fn paint(hwnd: HWND, dc: HDC, r: RECT) {
         // window copies at once; without real-time glass `refresh` copies on the next paint.
         let first = e.px.len() != n;
         if !crate::style::glass_cfg().live || first {
-            if e.stale || first || e.w != w || e.h != h || e.rx != r.left || e.ry != r.top {
-                e.w = w;
-                e.h = h;
-                e.rx = r.left;
-                e.ry = r.top;
+            if e.stale || first || e.w != ww || e.h != wh || e.rx != wr.left || e.ry != wr.top {
+                e.w = ww;
+                e.h = wh;
+                e.rx = wr.left;
+                e.ry = wr.top;
                 let p = crate::style::pal();
                 let flat = 0xFF00_0000 | (p.bg & 255) << 16 | (p.bg & 0xFF00) | (p.bg >> 16 & 255);
-                match capture_src(hwnd, r.left, r.top, w, h, false) {
-                    Some(src) => {
-                        // the same desktop behind the window as last time: the frosted picture already stands
+                match window_frost(top, false) {
+                    // the same desktop behind the window as last time: the frosted picture already stands
+                    Some((nw, nh, src, full)) if nw == ww && nh == wh && full.len() == n => {
                         if e.src != src || e.px.len() != n {
-                            e.px = frost(&src, w as usize, h as usize);
+                            e.px = full;
                             e.src = src;
                         }
                     }
-                    None => {
+                    _ => {
                         e.px = vec![flat; n];
                         e.src.clear();
                     }
                 }
                 e.stale = false;
             }
-        } else if e.w != w || e.h != h {
+        } else if e.w != ww || e.h != wh {
             // a step of a resize: stretch the old picture until the watch frosts the new backdrop
-            e.px = resample(&e.px, e.w, e.h, w, h);
-            e.w = w;
-            e.h = h;
-            e.rx = r.left;
-            e.ry = r.top;
+            e.px = resample(&e.px, e.w, e.h, ww, wh);
+            e.w = ww;
+            e.h = wh;
+            e.rx = wr.left;
+            e.ry = wr.top;
             e.src.clear();
             e.stale = false;
         } else {
-            e.rx = r.left;
-            e.ry = r.top;
+            e.rx = wr.left;
+            e.ry = wr.top;
             e.stale = false; // the watch looks behind the window's new place on its next tick
+        }
+        // the painted rect's place in the window picture
+        let mut pt = POINT { x: r.left, y: r.top };
+        unsafe { ClientToScreen(hwnd, &mut pt) };
+        let (ox, oy) = (pt.x - wr.left, pt.y - wr.top);
+        if ox < 0 || oy < 0 || ox + w > ww || oy + h > wh {
+            return;
         }
         let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
         bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..unsafe { std::mem::zeroed() } };
-        unsafe { SetDIBitsToDevice(dc, r.left, r.top, w as u32, h as u32, 0, 0, 0, h as u32, e.px.as_ptr() as *const _, &bi, DIB_RGB_COLORS) };
+        if ox == 0 && oy == 0 && w == ww && h == wh {
+            // the whole window is one pane: blit the picture as it is
+            unsafe { SetDIBitsToDevice(dc, r.left, r.top, w as u32, h as u32, 0, 0, 0, h as u32, e.px.as_ptr() as *const _, &bi, DIB_RGB_COLORS) };
+            return;
+        }
+        // a pane (title bar, row, body): its rows out of the window picture, into a reusable buffer
+        SCRATCH.with(|s| {
+            let mut px = s.borrow_mut();
+            px.clear();
+            px.reserve((w * h) as usize);
+            for y in 0..h {
+                let a = ((oy + y) * ww + ox) as usize;
+                px.extend_from_slice(&e.px[a..a + w as usize]);
+            }
+            unsafe { SetDIBitsToDevice(dc, r.left, r.top, w as u32, h as u32, 0, 0, 0, h as u32, px.as_ptr() as *const _, &bi, DIB_RGB_COLORS) };
+        });
     });
+}
+
+/// Copies the desktop behind the whole window `top` (its window rect: the title bar sits above the client area)
+/// and frosts it once, with one light gradient from the window's top: `(width, height, desktop copy, frosted)`.
+fn window_frost(top: HWND, poll: bool) -> Option<(i32, i32, Vec<u32>, Vec<u32>)> {
+    let mut wr: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetWindowRect(top, &mut wr) };
+    let (ww, wh) = (wr.right - wr.left, wr.bottom - wr.top);
+    if ww <= 0 || wh <= 0 {
+        return None;
+    }
+    let src = capture_rect(top, wr.left, wr.top, ww, wh, poll)?;
+    let full = frost_span(&src, ww as usize, wh as usize, 0, wh);
+    Some((ww, wh, src, full))
 }
 
 /// Draws the Oxid glass rim over a finished frame: a soft light edge that follows the window's rounded corners (the
@@ -639,23 +685,18 @@ fn resample(px: &[u32], ow: i32, oh: i32, w: i32, h: i32) -> Vec<u32> {
     out
 }
 
-/// Copies the desktop behind the client rect `(rx, ry, w, h)` of `hwnd`, or None when neither duplication nor GDI
-/// gave a copy. `poll`: bounded wait, for the background watch.
-fn capture_src(hwnd: HWND, rx: i32, ry: i32, w: i32, h: i32, poll: bool) -> Option<Vec<u32>> {
-    let mut origin = POINT { x: rx, y: ry };
-    // the top-level window must not be in the copy of what is behind it (screenshots and screen sharing still show it)
-    let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
-    let top = if top.is_null() { hwnd } else { top };
-    unsafe { ClientToScreen(hwnd, &mut origin) };
+/// Copies the screen rectangle `(x, y, w, h)` with the top-level window `top` kept out of the copy (screenshots and
+/// screen sharing still show it), or None when neither duplication nor GDI gave a copy. `poll`: bounded wait.
+fn capture_rect(top: HWND, x: i32, y: i32, w: i32, h: i32, poll: bool) -> Option<Vec<u32>> {
     unsafe { SetWindowDisplayAffinity(top, 0x11) };
     // the window hid itself from captures: wait for the composition that leaves it out (the first flush may land
     // before DWM picked the change up, so the frame must be composed after a second one)
     unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
     fresh();
     unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
-    let mut px = capture(origin.x, origin.y, w, h, poll);
+    let mut px = capture(x, y, w, h, poll);
     if px.is_none() && !poll {
-        px = Some(unsafe { grab_gdi(origin.x, origin.y, w, h) });
+        px = Some(unsafe { grab_gdi(x, y, w, h) });
     }
     unsafe { SetWindowDisplayAffinity(top, 0) };
     px
@@ -675,36 +716,26 @@ const SUBCLASS_ID: usize = 0x474C;
 
 #[derive(Clone, Copy)]
 struct Watch {
-    hwnd: isize,
     top: isize,
-    rx: i32,
-    ry: i32,
-    w: i32,
-    h: i32,
 }
 
 static WATCH: std::sync::Mutex<Vec<Watch>> = std::sync::Mutex::new(Vec::new());
 static RESULT: std::sync::OnceLock<std::sync::Mutex<HashMap<isize, (i32, i32, Vec<u32>)>>> = std::sync::OnceLock::new();
 static WORKER: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
-/// Puts the painted window under the watch (once) and keeps its rect up to date.
-unsafe fn live(hwnd: HWND, top: HWND, rx: i32, ry: i32, w: i32, h: i32) {
-    let now = Watch { hwnd: hwnd as isize, top: top as isize, rx, ry, w, h };
+/// Puts the top-level window under the watch (once).
+unsafe fn live(key: isize, top: HWND) {
     let added = {
         let mut list = WATCH.lock().unwrap();
-        match list.iter_mut().find(|x| x.hwnd == now.hwnd) {
-            Some(x) => {
-                *x = now;
-                false
-            }
-            None => {
-                list.push(now);
-                true
-            }
+        if list.iter().any(|x| x.top == key) {
+            false
+        } else {
+            list.push(Watch { top: key });
+            true
         }
     };
     if added {
-        unsafe { SetWindowSubclass(hwnd, Some(glass_proc), SUBCLASS_ID, 0) };
+        unsafe { SetWindowSubclass(top, Some(glass_proc), SUBCLASS_ID, 0) };
         WORKER.get_or_init(|| {
             std::thread::Builder::new().name("winrust-glass".into()).spawn(worker).ok();
         });
@@ -713,15 +744,16 @@ unsafe fn live(hwnd: HWND, top: HWND, rx: i32, ry: i32, w: i32, h: i32) {
 
 unsafe extern "system" fn glass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     if msg == WM_NCDESTROY {
+        let key = hwnd as isize;
         if let Ok(mut list) = WATCH.lock() {
-            list.retain(|x| x.hwnd != hwnd as isize);
+            list.retain(|x| x.top != key);
         }
         if let Some(m) = RESULT.get() {
             if let Ok(mut m) = m.lock() {
-                m.remove(&(hwnd as isize));
+                m.remove(&key);
             }
         }
-        CACHE.with(|c| c.borrow_mut().remove(&(hwnd as isize)));
+        CACHE.with(|c| c.borrow_mut().remove(&key));
     }
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
@@ -736,7 +768,7 @@ fn worker() {
             }
         }
     };
-    let mut last: HashMap<isize, Vec<u32>> = HashMap::new();
+    let mut last: HashMap<isize, (i32, i32, Vec<u32>)> = HashMap::new();
     let mut tick: u32 = 0;
     loop {
         std::thread::sleep(Duration::from_millis(TICK_MS));
@@ -755,16 +787,8 @@ fn worker() {
             last.clear();
             continue;
         }
-        // one copy per top-level window serves all of its panes
-        let mut tops: Vec<(isize, Vec<Watch>)> = Vec::new();
         for w in watches {
-            match tops.iter_mut().find(|(t, _)| *t == w.top) {
-                Some((_, v)) => v.push(w),
-                None => tops.push((w.top, vec![w])),
-            }
-        }
-        for (top, panes) in tops {
-            let top = top as HWND;
+            let top = w.top as HWND;
             if unsafe { IsWindow(top) == 0 || IsWindowVisible(top) == 0 || IsIconic(top) != 0 } {
                 continue;
             }
@@ -773,13 +797,14 @@ fn worker() {
             if top != fg && !topmost && !tick.is_multiple_of(4) {
                 continue;
             }
-            let mut cr: RECT = unsafe { std::mem::zeroed() };
-            unsafe { GetClientRect(top, &mut cr) };
-            if cr.right <= 0 || cr.bottom <= 0 {
+            // the whole window rect is copied (the title bar sits above the client area) and frosted once; the panes
+            // of the window take their rows out of that one picture
+            let mut wr: RECT = unsafe { std::mem::zeroed() };
+            unsafe { GetWindowRect(top, &mut wr) };
+            let (cw, ch) = (wr.right - wr.left, wr.bottom - wr.top);
+            if cw <= 0 || ch <= 0 {
                 continue;
             }
-            let mut org = POINT { x: 0, y: 0 };
-            unsafe { ClientToScreen(top, &mut org) };
             let t0 = std::time::Instant::now();
             // hide the window from the copy for just this look; two flushes: the first may land before DWM picked
             // the change up, the frame must be composed after the second
@@ -787,69 +812,47 @@ fn worker() {
             unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
             fresh();
             unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
-            let shot = capture(org.x, org.y, cr.right, cr.bottom, true);
+            let shot = capture(wr.left, wr.top, cw, ch, true);
             unsafe { SetWindowDisplayAffinity(top, 0) };
             if dbg.is_some() {
-                log(format!("tick top={top:?} ok={} {:.1}ms panes={}", shot.is_some(), t0.elapsed().as_secs_f32() * 1000.0, panes.len()));
+                log(format!("tick top={top:?} ok={} {:.1}ms", shot.is_some(), t0.elapsed().as_secs_f32() * 1000.0));
             }
             let Some(shot) = shot else { continue };
-            for p in panes {
-                let hw = p.hwnd as HWND;
-                if unsafe { IsWindow(hw) == 0 } {
-                    continue;
-                }
-                let mut pp = POINT { x: p.rx, y: p.ry };
-                unsafe { ClientToScreen(hw, &mut pp) };
-                let (ox, oy) = (pp.x - org.x, pp.y - org.y);
-                if ox < 0 || oy < 0 || ox + p.w > cr.right || oy + p.h > cr.bottom {
-                    continue;
-                }
-                let mut slice = Vec::with_capacity((p.w * p.h) as usize);
-                for y in 0..p.h {
-                    let s = ((oy + y) * cr.right + ox) as usize;
-                    slice.extend_from_slice(&shot[s..s + p.w as usize]);
-                }
-                if last.get(&p.hwnd).is_some_and(|l| *l == slice) {
-                    continue;
-                }
-                // a mean change under 1/255 is invisible under the blur: skip it, and the drift adds up until it shows
-                let delta = last.get(&p.hwnd).map_or(255.0, |l| {
+            // the same desktop behind the window as last time: nothing to do
+            if last.get(&w.top).is_some_and(|l| l.0 == cw && l.1 == ch && l.2 == shot) {
+                continue;
+            }
+            // a mean change under 1/255 is invisible under the blur: skip it, and the drift adds up until it shows
+            // (a window whose size changed is frosted again even when the desktop did not change)
+            let delta = match last.get(&w.top) {
+                Some(l) if l.0 == cw && l.1 == ch => {
                     let (mut s, mut n) = (0u64, 0u64);
-                    for (a, b) in l.iter().zip(slice.iter()).step_by(8) {
+                    for (a, b) in l.2.iter().zip(shot.iter()).step_by(8) {
                         s += ((a >> 16 & 255) as i32 - (b >> 16 & 255) as i32).unsigned_abs() as u64;
                         s += ((a >> 8 & 255) as i32 - (b >> 8 & 255) as i32).unsigned_abs() as u64;
                         s += ((a & 255) as i32 - (b & 255) as i32).unsigned_abs() as u64;
                         n += 3;
                     }
                     s as f32 / n.max(1) as f32
-                });
-                if delta < 1.0 {
-                    if dbg.is_some() {
-                        log(format!("  skip delta={delta:.2}"));
-                    }
-                    continue;
                 }
+                _ => 255.0,
+            };
+            if delta < 1.0 {
                 if dbg.is_some() {
-                    let (mut ar, mut ag, mut ab) = (0u64, 0u64, 0u64);
-                    for c in slice.iter().step_by(97) {
-                        ar += (c >> 16 & 255) as u64;
-                        ag += (c >> 8 & 255) as u64;
-                        ab += (c & 255) as u64;
-                    }
-                    let m = slice.len().div_ceil(97).max(1) as u64;
-                    log(format!("  changed hwnd={:?} {}x{} avg=({},{},{}) delta={delta:.2}", p.hwnd as HWND, p.w, p.h, ar / m, ag / m, ab / m));
+                    log(format!("  skip delta={delta:.2}"));
                 }
-                let tf = std::time::Instant::now();
-                let px = frost(&slice, p.w as usize, p.h as usize);
-                if dbg.is_some() {
-                    log(format!("  frost {:.1}ms", tf.elapsed().as_secs_f32() * 1000.0));
-                }
-                last.insert(p.hwnd, slice);
-                if let Ok(mut m) = RESULT.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock() {
-                    m.insert(p.hwnd, (p.w, p.h, px));
-                }
-                unsafe { InvalidateRect(hw, std::ptr::null(), 0) };
+                continue;
             }
+            let tf = std::time::Instant::now();
+            let full = frost_span(&shot, cw as usize, ch as usize, 0, ch);
+            if dbg.is_some() {
+                log(format!("  frost {:.1}ms", tf.elapsed().as_secs_f32() * 1000.0));
+            }
+            last.insert(w.top, (cw, ch, shot));
+            if let Ok(mut m) = RESULT.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock() {
+                m.insert(w.top, (cw, ch, full));
+            }
+            unsafe { InvalidateRect(top, std::ptr::null(), 0) };
         }
     }
 }

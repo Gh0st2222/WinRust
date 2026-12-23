@@ -157,6 +157,9 @@ pub fn run(main: HWND, keys: &[(bool, u16, usize)]) {
         ShowWindow(main, SW_SHOW);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            if theme::menu_key(m.hwnd, &m) {
+                continue;
+            }
             let ctrl = GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0; // AltGr is Ctrl+Alt: it types letters
             if m.message == WM_KEYDOWN && GetAncestor(m.hwnd, GA_ROOT) == main {
                 if let Some(k) = keys.iter().find(|k| k.0 == ctrl && k.1 as usize == m.wParam) {

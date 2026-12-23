@@ -15,6 +15,7 @@ thread_local! {
     static MENU: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; // labels of the owner-drawn menu items
     static BARS: RefCell<Vec<(isize, isize)>> = const { RefCell::new(Vec::new()) }; // window -> its menu (drawn in the row under the title bar)
     static ROWHOT: RefCell<Vec<(isize, i32)>> = const { RefCell::new(Vec::new()) }; // window -> the menu row item under the pointer
+    static ROWON: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) }; // windows whose menu row has the keyboard
 }
 
 /// The menu row under the title bar (owned by the title bar module, which measures and paints the strip).
@@ -216,6 +217,11 @@ fn row_hover(h: HWND, x: i32, y: i32) {
         unsafe { ReleaseDC(h, dc) };
         items.iter().find(|it| x >= it.x && x < it.x + it.w).map_or(-1, |it| it.idx as i32)
     };
+    row_set_hot(h, idx);
+}
+
+/// Puts the row's highlight on label `idx` (-1 none); repaints the row when it changed.
+fn row_set_hot(h: HWND, idx: i32) {
     let changed = ROWHOT.with_borrow_mut(|v| {
         if let Some(e) = v.iter_mut().find(|e| e.0 == h as isize) {
             let was = e.1;
@@ -233,26 +239,149 @@ fn row_hover(h: HWND, x: i32, y: i32) {
     }
 }
 
-fn row_click(h: HWND, x: i32, cy: i32) {
-    let bar = bar_of(h);
+/// Drops the item's popup menu down at screen point `(sx, sy)` and sends the picked command to `h`.
+fn row_open(h: HWND, it: &RowItem, sx: i32, sy: i32) {
+    let sub = unsafe { GetSubMenu(bar_of(h), it.pos) };
+    if sub.is_null() {
+        return;
+    }
+    let cmd = unsafe { TrackPopupMenu(sub, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD, sx, sy, 0, h, null()) };
+    if cmd != 0 {
+        unsafe { PostMessageW(h, WM_COMMAND, cmd as usize, 0) };
+    }
+}
+
+fn row_click(h: HWND, x: i32, _cy: i32) {
     let dc = unsafe { GetDC(h) };
     let items = row_items(h, dc);
     unsafe { ReleaseDC(h, dc) };
     let Some(it) = items.iter().find(|it| x >= it.x && x < it.x + it.w) else { return };
-    unsafe {
-        let sub = GetSubMenu(bar, it.pos);
-        if sub.is_null() {
-            return;
-        }
-        // the popup drops from the item's left edge at the bottom of the row
-        let mut pt = POINT { x, y: cy };
-        ClientToScreen(h, &mut pt);
-        let cmd = TrackPopupMenu(sub, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD, pt.x - (x - it.x), pt.y - cy, 0, h, null());
-        if cmd != 0 {
-            PostMessageW(h, WM_COMMAND, cmd as usize, 0);
-        }
-    }
+    // the popup drops from the item's left edge at the bottom of the row (the client origin is the row's bottom edge)
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe { ClientToScreen(h, &mut pt) };
+    menu_off(h);
+    row_open(h, it, pt.x + it.x, pt.y);
     winrust_common::titlebar::repaint(h);
+}
+
+// ---- the keyboard on the menu row ----
+// F10 or Alt gives the row the keyboard, as a native menu bar does: Left / Right move over the items, Down, Enter or
+// Space opens the highlighted item's popup (which then takes its own arrow keys and Enter), Esc or Alt leaves. The
+// menu labels carry no access keys, so there are no Alt+letter shortcuts to press.
+
+/// Leaves the keyboard's menu mode on `h`.
+fn menu_off(h: HWND) {
+    let had = ROWON.with_borrow_mut(|v| {
+        let had = v.contains(&(h as isize));
+        v.retain(|e| *e != h as isize);
+        had
+    });
+    if had {
+        row_set_hot(h, -1);
+    }
+}
+
+fn row_on(h: HWND) {
+    ROWON.with_borrow_mut(|v| {
+        if !v.contains(&(h as isize)) {
+            v.push(h as isize);
+        }
+    });
+}
+
+fn row_dc<T>(h: HWND, f: impl FnOnce(&[RowItem]) -> T) -> T {
+    let dc = unsafe { GetDC(h) };
+    let items = row_items(h, dc);
+    unsafe { ReleaseDC(h, dc) };
+    f(&items)
+}
+
+/// Gives the row the keyboard and highlights its first item.
+fn menu_on(h: HWND) {
+    let first = row_dc(h, |it| it.first().map(|i| i.idx as i32));
+    if let Some(idx) = first {
+        row_on(h);
+        row_set_hot(h, idx);
+    }
+}
+
+/// Moves the highlight `dir` items along, wrapping at the ends.
+fn row_step(h: HWND, dir: i32) {
+    let cur = ROWHOT.with_borrow(|v| v.iter().find(|e| e.0 == h as isize).map_or(-1, |e| e.1));
+    let next = row_dc(h, |it| {
+        let n = it.len() as i32;
+        if n == 0 {
+            return -1;
+        }
+        match it.iter().position(|i| i.idx as i32 == cur) {
+            Some(p) => it[(p as i32 + dir).rem_euclid(n) as usize].idx as i32,
+            None => it[0].idx as i32,
+        }
+    });
+    if next >= 0 {
+        row_set_hot(h, next);
+    }
+}
+
+/// Opens the highlighted item's popup below the row.
+fn row_pick(h: HWND) {
+    let cur = ROWHOT.with_borrow(|v| v.iter().find(|e| e.0 == h as isize).map_or(-1, |e| e.1));
+    let it = row_dc(h, |it| it.iter().find(|i| i.idx as i32 == cur).map(|i| (i.pos, i.x)));
+    let Some((pos, x)) = it else { return };
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe { ClientToScreen(h, &mut pt) };
+    let it = RowItem { pos, idx: 0, x, w: 0, name: String::new() };
+    menu_off(h);
+    row_open(h, &it, pt.x + x, pt.y);
+    winrust_common::titlebar::repaint(h);
+}
+
+/// The keyboard for the menu row, called from the message pump before a key is translated or sent on. `h` is the
+/// message's window (a child control may hold the focus: the row belongs to the top-level window). True when the
+/// key was used here.
+pub fn menu_key(h: HWND, m: &MSG) -> bool {
+    let top = unsafe { GetAncestor(h, GA_ROOT) };
+    if top.is_null() || bar_of(top).is_null() {
+        return false;
+    }
+    let vk = m.wParam as u16;
+    let on = ROWON.with_borrow(|v| v.contains(&(top as isize)));
+    let alt = m.lParam & (1 << 29) != 0; // the context bit: Alt was held for this key
+    match m.message {
+        WM_SYSKEYDOWN if vk == VK_MENU || (vk == VK_F10 && !alt) => {
+            if on {
+                menu_off(top);
+            } else {
+                menu_on(top);
+            }
+            true
+        }
+        WM_SYSKEYUP if vk == VK_MENU => on, // the Alt release that belongs to the press which opened the row
+        WM_KEYDOWN | WM_SYSKEYDOWN if on => match vk {
+            VK_LEFT => {
+                row_step(top, -1);
+                true
+            }
+            VK_RIGHT => {
+                row_step(top, 1);
+                true
+            }
+            VK_DOWN | VK_RETURN | VK_SPACE | VK_UP => {
+                row_pick(top);
+                true
+            }
+            VK_ESCAPE => {
+                menu_off(top);
+                true
+            }
+            _ => {
+                menu_off(top);
+                false
+            }
+        },
+        WM_KEYUP | WM_SYSKEYUP if on => true,
+        _ => false,
+    }
 }
 
 pub fn add_menu_label(s: &str) -> usize {
@@ -563,6 +692,10 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
                 }
                 return 1;
             }
+            WM_ACTIVATE if (wp & 0xffff) as u32 == 0 => {
+                menu_off(h);
+                winrust_common::glass::refresh(h);
+            }
             WM_ACTIVATE | WM_MOVE | WM_SIZE => {
                 winrust_common::glass::refresh(h);
             }
@@ -587,6 +720,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
             WM_NCDESTROY => {
                 BARS.with_borrow_mut(|v| v.retain(|e| e.0 != h as isize));
                 ROWHOT.with_borrow_mut(|v| v.retain(|e| e.0 != h as isize));
+                ROWON.with_borrow_mut(|v| v.retain(|e| *e != h as isize));
             }
             _ => {}
         }

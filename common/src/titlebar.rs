@@ -14,13 +14,15 @@ use windows_sys::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FillRect, GetMonitorInfoW, GetWindowDC, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     MonitorFromWindow, ReleaseDC, SetBkMode, SetTextColor, SelectObject, TRANSPARENT,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+#[cfg(feature = "glass")]
+use windows_sys::Win32::Graphics::Gdi::SetViewportOrgEx;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DI_NORMAL, DrawIconEx, GCLP_HICONSM, GWL_STYLE, GetClassLongPtrW, GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HICON, ICON_BIG, ICON_SMALL, IsIconic, IsZoomed,
-    NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXFRAME, SM_CXPADDEDBORDER, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_GETICON, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCMOUSELEAVE, WM_NCPAINT, WM_THEMECHANGED, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+    NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CXVSCROLL, SM_CYHSCROLL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_GETICON, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCMOUSELEAVE, WM_NCPAINT, WM_THEMECHANGED, WS_CAPTION, WS_HSCROLL, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME, WS_VSCROLL,
 };
 
 // WM_MOUSELEAVE lives in Win32::UI::Controls in windows-sys; the same value as the header
@@ -51,6 +53,15 @@ thread_local! {
     static HOT: RefCell<Vec<(isize, u8)>> = const { RefCell::new(Vec::new()) };
     /// The row under the title bar of each hooked window that has one.
     static ROWS: RefCell<Vec<(isize, &'static Row)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The width of the window's own vertical scrollbar and the height of its horizontal one (0 without the style bit):
+/// those scrollbars are non-client and stay where Windows draws them, right of / below the client area.
+fn scrollbars(h: HWND, dpi: i32) -> (i32, i32) {
+    let s = unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32;
+    let v = if s & WS_VSCROLL != 0 { unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, dpi as u32) } } else { 0 };
+    let hz = if s & WS_HSCROLL != 0 { unsafe { GetSystemMetricsForDpi(SM_CYHSCROLL, dpi as u32) } } else { 0 };
+    (v, hz)
 }
 
 fn row_of(h: HWND) -> Option<&'static Row> {
@@ -171,6 +182,31 @@ unsafe fn hover(h: HWND, hot: u8) {
     }
 }
 
+/// Oxid: paints the bar and the row under it as frosted glass like the body below - panes of the window's one glass
+/// picture (so there is no seam). They are painted in client pixels: the DC origin moves to the client origin (client
+/// y is negative above the client edge) for the blits, and back for the text. True when the glass was painted.
+#[cfg(feature = "glass")]
+unsafe fn glass_panes(h: HWND, dc: HDC, x0: i32, y0: i32, tb: i32, rh: i32, bw: i32) -> bool {
+    if !crate::style::style().glass() {
+        return false;
+    }
+    unsafe {
+        SetViewportOrgEx(dc, x0, y0 + tb + rh, std::ptr::null_mut());
+        crate::glass::paint(h, dc, RECT { left: 0, top: -(tb + rh), right: bw, bottom: -rh });
+        if rh > 0 {
+            crate::glass::paint(h, dc, RECT { left: 0, top: -rh, right: bw, bottom: 0 });
+        }
+        SetViewportOrgEx(dc, 0, 0, std::ptr::null_mut());
+    }
+    true
+}
+
+/// Without the `glass` feature of the common crate the bar is a solid strip in the caption colour.
+#[cfg(not(feature = "glass"))]
+unsafe fn glass_panes(_: HWND, _: HDC, _: i32, _: i32, _: i32, _: i32, _: i32) -> bool {
+    false
+}
+
 /// Paints the bar into the window DC. Only the bar rectangle is written; the client area is the app's.
 unsafe fn paint(h: HWND) {
     unsafe {
@@ -189,19 +225,23 @@ unsafe fn paint(h: HWND) {
         }
         let p = pal();
         let s = |v: i32| sp(v, dpi);
+        let rh = row_h(h);
+        let glass = glass_panes(h, dc, x0, y0, tb, rh, bw);
         // the caption colour of the style: the surface colour, accented on Oxid
         let cap = frame_ink(p.bg, p.line).0;
-        let bar = RECT { left: x0, top: y0, right: x0 + bw, bottom: y0 + tb };
-        let b = CreateSolidBrush(cap);
-        FillRect(dc, &bar, b);
-        DeleteObject(b);
-        // the app's row under the bar (its menu row): surface colour, then the app's items
-        let rh = row_h(h);
+        let strip = RECT { left: x0, top: y0 + tb, right: x0 + bw, bottom: y0 + tb + rh };
+        if !glass {
+            let b = CreateSolidBrush(cap);
+            FillRect(dc, &RECT { left: x0, top: y0, right: x0 + bw, bottom: y0 + tb }, b);
+            DeleteObject(b);
+            if rh > 0 {
+                let rb = CreateSolidBrush(p.bg);
+                FillRect(dc, &strip, rb);
+                DeleteObject(rb);
+            }
+        }
+        // the app's row under the bar (its menu row): the app draws its items in window pixels
         if rh > 0 {
-            let strip = RECT { left: x0, top: y0 + tb, right: x0 + bw, bottom: y0 + tb + rh };
-            let rb = CreateSolidBrush(p.bg);
-            FillRect(dc, &strip, rb);
-            DeleteObject(rb);
             if let Some(row) = row_of(h) {
                 (row.paint)(h, dc, strip);
             }
@@ -235,7 +275,7 @@ unsafe fn paint(h: HWND) {
             let (back, ink) = if k == 3 {
                 if hot == 3 { (Some(rgb(196, 43, 28)), rgb(255, 255, 255)) } else { (None, p.text) }
             } else if hot == k {
-                (Some(mix(cap, p.text, 0.10)), p.text)
+                (Some(mix(if glass { p.bg } else { cap }, p.text, if glass { 0.14 } else { 0.10 })), p.text)
             } else {
                 (None, p.text)
             };
@@ -302,24 +342,31 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: u
             WM_NCCALCSIZE if wp != 0 => {
                 DefSubclassProc(h, m, wp, lp);
                 let p = &mut *(lp as *mut NCCALCSIZE_PARAMS);
-                // the bar and the row under it push the client edge down
+                // the bar and the row under it push the client edge down; the window's own scrollbars keep their strip
+                // right of / below the client area
                 let tb = height(h) + row_h(h);
+                let (v, hz) = scrollbars(h, dpi(h));
                 if IsZoomed(h) != 0 {
                     // the bar sits at the top of the work area; the client is the work area below it
                     let mut mi: MONITORINFO = std::mem::zeroed();
                     mi.cbSize = size_of::<MONITORINFO>() as u32;
                     let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
                     if !mon.is_null() && GetMonitorInfoW(mon, &mut mi) != 0 {
-                        p.rgrc[0] = RECT { left: mi.rcWork.left, top: mi.rcWork.top + tb, right: mi.rcWork.right, bottom: mi.rcWork.bottom };
+                        p.rgrc[0] = RECT { left: mi.rcWork.left, top: mi.rcWork.top + tb, right: mi.rcWork.right - v, bottom: mi.rcWork.bottom - hz };
                     }
                 } else if IsIconic(h) == 0 {
                     // restored: the client is the whole window below the bar, edge to edge (the corners stay round)
-                    p.rgrc[0] = RECT { left: p.rgrc[1].left, top: p.rgrc[1].top + tb, right: p.rgrc[1].right, bottom: p.rgrc[1].bottom };
+                    p.rgrc[0] = RECT { left: p.rgrc[1].left, top: p.rgrc[1].top + tb, right: p.rgrc[1].right - v, bottom: p.rgrc[1].bottom - hz };
                 }
                 0
             }
             WM_NCPAINT => {
-                // Windows' caption is never drawn: the bar is painted here
+                // Windows' caption is never drawn: the bar is painted here. A window's own scrollbars are non-client:
+                // the window proc paints those first (the bar covers the native caption it draws under it)
+                let (v, hz) = scrollbars(h, dpi(h));
+                if v > 0 || hz > 0 {
+                    DefSubclassProc(h, m, wp, lp);
+                }
                 paint(h);
                 0
             }
@@ -336,6 +383,13 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: u
                 let (x, y) = (sx - wr.left, sy - wr.top);
                 let d = dpi(h);
                 let tb = sp(TB_H, d);
+                let (x0, y0, bw) = geom(h, &wr);
+                let rh = row_h(h);
+                // the window's own scrollbar strips (non-client, drawn by the window proc): its hit test answers them
+                let (v, hz) = scrollbars(h, d);
+                if (v > 0 && x >= ww - v && y >= y0 + tb + rh) || (hz > 0 && y >= wh - hz && x < ww - v) {
+                    return DefSubclassProc(h, m, wp, lp);
+                }
                 let mut out: LRESULT = -1;
                 let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
                 if IsZoomed(h) == 0 && style & WS_THICKFRAME != 0 {
@@ -364,9 +418,7 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: u
                 }
                 let mut hot = 0;
                 if out == -1 {
-                    let (x0, _, bw) = geom(h, &wr);
                     let bx = x - x0;
-                    let rh = row_h(h);
                     if bx >= 0 && bx < bw && y >= 0 && y < tb + rh {
                         if y < tb {
                             hot = hit(bx, y, bw, d, flags(h));

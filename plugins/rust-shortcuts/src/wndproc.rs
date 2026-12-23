@@ -157,6 +157,23 @@ unsafe fn scroll_list(hwnd: HWND, position: impl FnOnce(i32, i32) -> i32) {
     InvalidateRect(hwnd, null(), 0);
 }
 
+/// Where the list's scrollbar thumb is at client height `ch_log` (logical pixels): `(top, height, travel, limit)`.
+fn thumb_of(a: &App, ch_log: i32) -> (i32, i32, i32, i32) {
+    let (page, limit) = scroll_bounds(&visible_items(a), ch_log);
+    let (top, _, thumb, travel) = scrollbar(ch_log, page, limit);
+    let ty = top + if limit > 0 { (travel as f64 * a.scroll as f64 / limit as f64).round() as i32 } else { 0 };
+    (ty, thumb, travel, limit)
+}
+
+/// The client size in logical pixels: `(content width, height)`; when the list scrolls, the strip of its scrollbar
+/// is taken off the width (the sidebar and the cards keep their place beside it).
+fn client_log(a: &App, rc: &RECT) -> (i32, i32) {
+    let s = a.dpi as f64 / 96.0;
+    let (w, h) = ((rc.right as f64 / s).round() as i32, (rc.bottom as f64 / s).round() as i32);
+    let (_, limit) = scroll_bounds(&visible_items(a), h);
+    (w - if limit > 0 { SB_W } else { 0 }, h)
+}
+
 unsafe fn reload_state(hwnd: HWND) {
     sc::reload();
     let t = sc::snapshot();
@@ -175,6 +192,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
     if msg == winrust_common::style::msg() {
         winrust_common::style::reload();
         frame(hwnd);
+        winrust_common::titlebar::repaint(hwnd);
         InvalidateRect(hwnd, null(), 0);
         return 0;
     }
@@ -242,9 +260,23 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
             let mut rc: RECT = zeroed();
             GetClientRect(hwnd, &mut rc);
+            // the scrollbar thumb is being dragged: it follows the pointer
+            if let Some(off) = APP.with_borrow(|a| a.drag) {
+                let pos = APP.with_borrow(|a| {
+                    let s = a.dpi as f64 / 96.0;
+                    let (_, ch_log) = client_log(a, &rc);
+                    let ly = (y as f64 / s).round() as i32;
+                    let (ty, _, travel, limit) = thumb_of(a, ch_log);
+                    let dy = (ly - off - ty).clamp(0, travel);
+                    if travel > 0 { (dy as f64 * limit as f64 / travel as f64).round() as i32 } else { 0 }
+                });
+                scroll_list(hwnd, |_, _| pos);
+                return 0;
+            }
             let changed = APP.with_borrow_mut(|a| {
                 let s = a.dpi as f64 / 96.0;
-                let h = hit_test(a, (rc.right as f64 / s).round() as i32, (rc.bottom as f64 / s).round() as i32, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32);
+                let (cw_log, ch_log) = client_log(a, &rc);
+                let h = hit_test(a, cw_log, ch_log, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32);
                 let c = a.hover != h;
                 a.hover = h;
                 c
@@ -307,13 +339,52 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
         }
+        WM_LBUTTONDOWN => {
+            let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            let mut rc: RECT = zeroed();
+            GetClientRect(hwnd, &mut rc);
+            // a press on the list's scrollbar: on the thumb it takes the thumb, on the track it brings the thumb there
+            let hit = APP.with_borrow(|a| {
+                let s = a.dpi as f64 / 96.0;
+                let (cw_log, ch_log) = client_log(a, &rc);
+                let (lx, ly) = ((x as f64 / s).round() as i32, (y as f64 / s).round() as i32);
+                let (ty, th, travel, limit) = thumb_of(a, ch_log);
+                if limit <= 0 || lx < cw_log || ly < HEAD_H || ly > ch_log - FOOT_H {
+                    return None;
+                }
+                Some((ly - ty, th, ty, travel, limit, ly))
+            });
+            if let Some((off, th, ty, travel, limit, ly)) = hit {
+                let mut drag = off;
+                if !(0..th).contains(&off) {
+                    let dy = (ly - ty).clamp(0, travel);
+                    let pos = if travel > 0 { (dy as f64 * limit as f64 / travel as f64).round() as i32 } else { 0 };
+                    scroll_list(hwnd, |_, _| pos);
+                    drag = 0;
+                }
+                APP.with_borrow_mut(|a| a.drag = Some(drag));
+                SetCapture(hwnd);
+            }
+            0
+        }
+        WM_LBUTTONUP if APP.with_borrow(|a| a.drag.is_some()) => {
+            APP.with_borrow_mut(|a| a.drag = None);
+            ReleaseCapture();
+            InvalidateRect(hwnd, null(), 0);
+            0
+        }
+        WM_CAPTURECHANGED => {
+            APP.with_borrow_mut(|a| a.drag = None);
+            0
+        }
         WM_LBUTTONUP => {
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
             let mut rc: RECT = zeroed();
             GetClientRect(hwnd, &mut rc);
             let h = APP.with_borrow(|a| {
                 let s = a.dpi as f64 / 96.0;
-                hit_test(a, (rc.right as f64 / s).round() as i32, (rc.bottom as f64 / s).round() as i32, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32)
+                let (cw_log, ch_log) = client_log(a, &rc);
+                hit_test(a, cw_log, ch_log, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32)
             });
             match h {
                 Some(Hit::Search) => {
@@ -411,7 +482,8 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             GetClientRect(hwnd, &mut rc);
             let h = APP.with_borrow(|a| {
                 let s = a.dpi as f64 / 96.0;
-                hit_test(a, (rc.right as f64 / s).round() as i32, (rc.bottom as f64 / s).round() as i32, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32)
+                let (cw_log, ch_log) = client_log(a, &rc);
+                hit_test(a, cw_log, ch_log, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32)
             });
             if let Some(Hit::Row(act)) = h {
                 show_row_menu(hwnd, act, x, y);

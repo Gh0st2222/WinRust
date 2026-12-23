@@ -97,7 +97,7 @@ fn main() {
             0,
             cls.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             960 * dpi / 96,
@@ -118,6 +118,8 @@ fn main() {
             ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
             ChangeWindowMessageFilterEx(hwnd, winrust_common::style::msg(), MSGFLT_ALLOW, null_mut());
             frame(hwnd);
+            // the WinRust title bar (the window's own vertical scrollbar keeps its strip at the right edge)
+            winrust_common::titlebar::hook(hwnd);
         }
         let mut m: MSG = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {

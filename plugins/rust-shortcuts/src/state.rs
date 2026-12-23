@@ -5,6 +5,7 @@ pub(crate) const HEAD_H: i32 = 64;
 pub(crate) const ROW_H: i32 = 54;
 pub(crate) const GROUP_H: i32 = 34;
 pub(crate) const FOOT_H: i32 = 42;
+pub(crate) const SB_W: i32 = 14; // the list's own scrollbar strip at the right edge of the client
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hit {
@@ -38,6 +39,7 @@ pub(crate) struct App {
     pub search_anim: f32,
     pub search_caret_on: bool,
     pub scroll: i32,
+    pub drag: Option<i32>, // while the scrollbar thumb is dragged: where on the thumb the pointer took it (logical px)
     pub hover: Option<Hit>,
     pub recording: Option<Action>,
     pub rec_mods: u32,
@@ -62,6 +64,7 @@ impl Default for App {
             search_anim: 0.0,
             search_caret_on: false,
             scroll: 0,
+            drag: None,
             hover: None,
             recording: None,
             rec_mods: 0,
@@ -167,6 +170,15 @@ pub(crate) fn content_height(items: &[Item]) -> i32 {
 pub(crate) fn scroll_bounds(items: &[Item], ch_logical: i32) -> (i32, i32) {
     let page = (ch_logical - HEAD_H - FOOT_H - 16).max(1);
     (page, (content_height(items) - page).max(0))
+}
+
+/// The list's scrollbar in logical pixels: `(track_top, track_bottom, thumb_height, travel)`; `travel` is how far the
+/// thumb can move (`track_bottom - track_top - thumb_height`). `page` and `limit` come from `scroll_bounds`.
+pub(crate) fn scrollbar(ch_log: i32, page: i32, limit: i32) -> (i32, i32, i32, i32) {
+    let (top, bottom) = (HEAD_H + 6, ch_log - FOOT_H - 6);
+    let track = (bottom - top).max(1);
+    let thumb = (track as i64 * page as i64 / (page + limit).max(1) as i64).clamp(24.min(track as i64), track as i64) as i32;
+    (top, bottom, thumb, (track - thumb).max(0))
 }
 
 pub(crate) fn customized_count(t: &Table, tool: Option<Tool>) -> usize {

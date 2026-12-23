@@ -287,6 +287,16 @@ impl App for Glass {
         }
     }
 
+    fn window_created(&mut self, window: &rust_glass::winit::window::Window) {
+        // the WinRust title bar in the window's top strip; the glass body keeps its place below it
+        use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(h) = window.window_handle() {
+            if let RawWindowHandle::Win32(w) = h.as_raw() {
+                winrust_common::titlebar::hook(w.hwnd.get() as *mut std::ffi::c_void);
+            }
+        }
+    }
+
     fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
         let screen = ctx.screen;
         ctx.theme.dark = true;

@@ -4,7 +4,7 @@ use std::{mem::zeroed, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     Graphics::{Gdi::*, GdiPlus::*},
-    UI::{Controls::{SetScrollInfo, SetWindowTheme}, WindowsAndMessaging::{GetClientRect, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE}},
+    UI::{Controls::SetWindowTheme, WindowsAndMessaging::GetClientRect},
 };
 use winrust_common::shortcuts as sc;
 use winrust_common::style::mix;
@@ -137,21 +137,21 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     refresh_fonts();
     let mut rc: RECT = zeroed();
     GetClientRect(hwnd, &mut rc);
-    let (items, info) = APP.with_borrow_mut(|a| {
+    let (items, page, limit, sbw) = APP.with_borrow_mut(|a| {
         let items = visible_items(a);
-        let (page, limit) = scroll_bounds(&items, (rc.bottom as f64 * 96.0 / a.dpi as f64).round() as i32);
+        let s = a.dpi as f64 / 96.0;
+        let (page, limit) = scroll_bounds(&items, (rc.bottom as f64 / s).round() as i32);
         a.scroll = a.scroll.clamp(0, limit);
-        (items, SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-            nMax: limit + page - 1, nPage: page as u32, nPos: a.scroll, ..Default::default() })
+        // the list's own scrollbar strip at the right edge (a native one would take the window's edge)
+        (items, page, limit, if limit > 0 { (SB_W as f64 * s).round() as i32 } else { 0 })
     });
-    // Changing scrollbar visibility changes the client width and can re-enter the window proc.
-    SetScrollInfo(hwnd, SB_VERT, &info, 1);
     let mut ps: PAINTSTRUCT = zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
     GetClientRect(hwnd, &mut rc);
-    let (cw, ch) = (rc.right, rc.bottom);
+    let (full_w, ch) = (rc.right, rc.bottom);
+    let cw = full_w - sbw;
     let mem = CreateCompatibleDC(hdc);
-    let bmp = CreateCompatibleBitmap(hdc, cw, ch);
+    let bmp = CreateCompatibleBitmap(hdc, full_w, ch);
     let ob = SelectObject(mem, bmp);
     let t = theme();
     let on_accent = contrast_on(t.accent);
@@ -401,9 +401,18 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             None => (t!("Изменения применяются сразу · ПКМ для меню · Esc сбрасывает поиск", "Changes apply immediately · Right-click for menu · Esc clears search", ja: "変更は即座に反映 · 右クリックでメニュー · Esc で検索をクリア", pt: "Alterações valem na hora · Botão direito para menu · Esc limpa a pesquisa", zh: "修改立即生效（无需重启）· 右键打开菜单 · Esc 清空搜索", tw: "變更立即生效 · 按右鍵開啟選單 · 按 Esc 清除搜尋", uk: "Зміни застосовуються одразу · ПКМ для меню · Esc скидає пошук"), t.dim),
         };
         text(mem, f_sm, fmsg, RECT { left: p(SIDE_W + 24), top: ch - p(FOOT_H), right: cw - p(24), bottom: ch }, fcol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        // the list's scrollbar: a slim track at the right edge with the thumb where the list stands
+        if sbw > 0 {
+            let (top, bottom, thumb, travel) = scrollbar(ch_log, page, limit);
+            let bar = RECT { left: cw + p(3), top: p(top), right: full_w - p(3), bottom: p(bottom) };
+            shape(mem, bar, mix(t.bg, t.fg, 0.06), p(4));
+            let ty = p(top + if limit > 0 { (travel as f64 * a.scroll as f64 / limit as f64).round() as i32 } else { 0 });
+            shape(mem, RECT { left: bar.left, top: ty, right: bar.right, bottom: ty + p(thumb) }, if a.drag.is_some() { mix(t.dim, t.fg, 0.3) } else { mix(t.dim, t.fg, 0.1) }, p(4));
+        }
     });
 
-    BitBlt(hdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+    BitBlt(hdc, 0, 0, full_w, ch, mem, 0, 0, SRCCOPY);
     SelectObject(mem, ob);
     DeleteObject(bmp);
     DeleteDC(mem);
