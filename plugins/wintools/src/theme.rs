@@ -13,7 +13,12 @@ thread_local! {
     static BG: Cell<(u32, isize)> = const { Cell::new((0, 0)) };
     static FONT: Cell<isize> = const { Cell::new(0) };
     static MENU: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; // labels of the owner-drawn menu items
+    static BARS: RefCell<Vec<(isize, isize)>> = const { RefCell::new(Vec::new()) }; // window -> its menu (drawn in the row under the title bar)
+    static ROWHOT: RefCell<Vec<(isize, i32)>> = const { RefCell::new(Vec::new()) }; // window -> the menu row item under the pointer
 }
+
+/// The menu row under the title bar (owned by the title bar module, which measures and paints the strip).
+static ROW: winrust_common::titlebar::Row = winrust_common::titlebar::Row { height: row_height, paint: row_paint, hover: row_hover, click: row_click };
 
 /// The interface face of the current style (for hand-painted text drawn with draw::Font).
 pub fn ui_face() -> &'static str {
@@ -105,6 +110,149 @@ pub fn attach(main: HWND) {
 /// Before a menu is set: Windows measures its items right away.
 pub fn hook(main: HWND) {
     unsafe { SetWindowSubclass(main, Some(window_proc), 1, 0) };
+    // the WinRust title bar in the window's top strip, with the menu row under it (toasts and other caption-less popups are left alone)
+    winrust_common::titlebar::hook_row(main, Some(&ROW));
+}
+
+// ---- the menu row under the title bar ----
+// Windows' own menu bar takes Windows' caption metrics and colours, so it cannot sit under our title bar. The
+// owner-drawn menus are the same; only the bar is painted here, as a row of the title bar, and a click drops the
+// popup menu down from the item.
+
+const ROW_H: i32 = 30; // logical px
+
+fn bar_of(h: HWND) -> HMENU {
+    BARS.with_borrow(|v| v.iter().find(|e| e.0 == h as isize).map_or(null_mut(), |e| e.1 as HMENU))
+}
+
+/// Takes the window's menu bar for the row under the title bar (instead of `SetMenu`).
+pub fn set_menu(h: HWND, bar: HMENU) {
+    menu_bg(bar);
+    BARS.with_borrow_mut(|v| {
+        v.retain(|e| e.0 != h as isize);
+        v.push((h as isize, bar as isize));
+    });
+    winrust_common::titlebar::relayout(h);
+    winrust_common::titlebar::repaint(h);
+}
+
+/// The window's menu bar (as given to `set_menu`).
+pub fn menu_of(h: HWND) -> HMENU {
+    bar_of(h)
+}
+
+/// Takes the row away again (a tool that opens its menus from its own buttons).
+pub fn clear_menu(h: HWND) {
+    BARS.with_borrow_mut(|v| v.retain(|e| e.0 != h as isize));
+    winrust_common::titlebar::relayout(h);
+    winrust_common::titlebar::repaint(h);
+}
+
+fn row_height(h: HWND) -> i32 {
+    if bar_of(h).is_null() { 0 } else { px(ROW_H) }
+}
+
+struct RowItem {
+    pos: i32,  // menu position
+    idx: usize, // label index
+    x: i32,
+    w: i32,
+    name: String,
+}
+
+/// The items of the row from the left: label text, offset and width in device pixels.
+fn row_items(h: HWND, dc: HDC) -> Vec<RowItem> {
+    let bar = bar_of(h);
+    let mut out = Vec::new();
+    if bar.is_null() || dc.is_null() {
+        return out;
+    }
+    unsafe {
+        let old = SelectObject(dc, ui_font());
+        let mut x = px(6);
+        for pos in 0..GetMenuItemCount(bar) {
+            let mut mi: MENUITEMINFOW = std::mem::zeroed();
+            mi.cbSize = size_of::<MENUITEMINFOW>() as u32;
+            mi.fMask = MIIM_DATA;
+            if GetMenuItemInfoW(bar, pos as u32, 1, &mut mi) == 0 {
+                continue;
+            }
+            let label = MENU.with_borrow(|m| m.get(mi.dwItemData).cloned().unwrap_or_default());
+            let name = label.split('\t').next().unwrap_or("").to_string();
+            let (cx, _) = winrust_common::dwrite::measure_text(dc, &name, 0, DT_SINGLELINE | DT_NOPREFIX);
+            let w = cx + px(22);
+            out.push(RowItem { pos, idx: mi.dwItemData, x, w, name });
+            x += w;
+        }
+        SelectObject(dc, old);
+    }
+    out
+}
+
+fn row_paint(h: HWND, dc: HDC, r: RECT) {
+    let p = pal();
+    let items = row_items(h, dc);
+    let hot = ROWHOT.with_borrow(|v| v.iter().find(|e| e.0 == h as isize).map_or(-1, |e| e.1));
+    unsafe {
+        let old = SelectObject(dc, ui_font());
+        for it in &items {
+            let rc = RECT { left: r.left + it.x, top: r.top, right: r.left + it.x + it.w, bottom: r.bottom };
+            if it.idx as i32 == hot {
+                fill(dc, &rc, p.hover);
+            }
+            label(dc, &it.name, RECT { left: rc.left + px(11), ..rc }, p.text, DT_LEFT);
+        }
+        SelectObject(dc, old);
+    }
+}
+
+fn row_hover(h: HWND, x: i32, y: i32) {
+    let _ = y;
+    let idx = if x < 0 {
+        -1
+    } else {
+        let dc = unsafe { GetDC(h) };
+        let items = row_items(h, dc);
+        unsafe { ReleaseDC(h, dc) };
+        items.iter().find(|it| x >= it.x && x < it.x + it.w).map_or(-1, |it| it.idx as i32)
+    };
+    let changed = ROWHOT.with_borrow_mut(|v| {
+        if let Some(e) = v.iter_mut().find(|e| e.0 == h as isize) {
+            let was = e.1;
+            e.1 = idx;
+            was != idx
+        } else {
+            if idx >= 0 {
+                v.push((h as isize, idx));
+            }
+            idx >= 0
+        }
+    });
+    if changed {
+        winrust_common::titlebar::repaint(h);
+    }
+}
+
+fn row_click(h: HWND, x: i32, cy: i32) {
+    let bar = bar_of(h);
+    let dc = unsafe { GetDC(h) };
+    let items = row_items(h, dc);
+    unsafe { ReleaseDC(h, dc) };
+    let Some(it) = items.iter().find(|it| x >= it.x && x < it.x + it.w) else { return };
+    unsafe {
+        let sub = GetSubMenu(bar, it.pos);
+        if sub.is_null() {
+            return;
+        }
+        // the popup drops from the item's left edge at the bottom of the row
+        let mut pt = POINT { x, y: cy };
+        ClientToScreen(h, &mut pt);
+        let cmd = TrackPopupMenu(sub, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD, pt.x - (x - it.x), pt.y - cy, 0, h, null());
+        if cmd != 0 {
+            PostMessageW(h, WM_COMMAND, cmd as usize, 0);
+        }
+    }
+    winrust_common::titlebar::repaint(h);
 }
 
 pub fn add_menu_label(s: &str) -> usize {
@@ -252,6 +400,10 @@ fn restyle(main: HWND) {
             EnumChildWindows(main, Some(swap_font), &f as *const Fonts as isize);
             DeleteObject(old as HFONT);
         }
+    }
+    let bar = bar_of(main);
+    if !bar.is_null() {
+        menu_bg(bar);
     }
     apply(main);
     crate::gui::apply_icon(main);
@@ -431,6 +583,10 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
                 if let Some(r) = draw_button(&*(lp as *const NMCUSTOMDRAW)) {
                     return r;
                 }
+            }
+            WM_NCDESTROY => {
+                BARS.with_borrow_mut(|v| v.retain(|e| e.0 != h as isize));
+                ROWHOT.with_borrow_mut(|v| v.retain(|e| e.0 != h as isize));
             }
             _ => {}
         }

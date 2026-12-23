@@ -956,11 +956,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 (t!("Правка", "Edit", tw: "編輯", uk: "Редагування"), &[(11, t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z", tw: "復原\tCtrl+Z", uk: "Скасувати\tCtrl+Z")), (12, t!("Повторить\tCtrl+Y", "Redo\tCtrl+Y", tw: "重做\tCtrl+Y", uk: "Повторити\tCtrl+Y")), (0, ""), (6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F", tw: "尋找…\tCtrl+F", uk: "Знайти…\tCtrl+F")), (7, t!("Найти далее\tF3", "Find next\tF3", tw: "找下一個\tF3", uk: "Знайти далі\tF3")), (13, t!("Заменить…\tCtrl+H", "Replace…\tCtrl+H", tw: "取代…\tCtrl+H", uk: "Замінити…\tCtrl+H")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A", tw: "全選\tCtrl+A", uk: "Виділити все\tCtrl+A"))]),
                 (t!("Вид", "View", tw: "檢視", uk: "Вигляд"), &[(14, t!("Шрифт…", "Font…", tw: "字型…", uk: "Шрифт…")), (15, t!("Крупнее\tCtrl++", "Zoom in\tCtrl++", tw: "放大\tCtrl++", uk: "Збільшити\tCtrl++")), (16, t!("Мельче\tCtrl+-", "Zoom out\tCtrl+-", tw: "縮小\tCtrl+-", uk: "Зменшити\tCtrl+-")), (17, t!("Обычный размер\tCtrl+0", "Reset zoom\tCtrl+0", tw: "重設縮放\tCtrl+0", uk: "Звичайний розмір\tCtrl+0"))]),
             ]);
-            // the menus open from buttons under the tabs, not from a bar above them
-            unsafe {
-                BAR.set(GetMenu(h) as isize);
-                SetMenu(h, std::ptr::null_mut());
-            }
+            // the menus open from buttons under the tabs, not from a row under the title bar
+            BAR.set(theme::menu_of(h) as isize);
+            theme::clear_menu(h);
             for (i, name) in [t!("Файл", "File", tw: "檔案", uk: "Файл"), t!("Правка", "Edit", tw: "編輯", uk: "Редагування"), t!("Вид", "View", tw: "檢視", uk: "Вигляд")].into_iter().enumerate() {
                 set_kind(ctl(h, "BUTTON", name, BS_PUSHBUTTON as u32, 0, MENUS + i), KIND_FLAT);
             }

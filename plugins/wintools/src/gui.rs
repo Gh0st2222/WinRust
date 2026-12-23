@@ -200,7 +200,8 @@ pub fn client(h: HWND) -> (i32, i32) {
 
 pub type Item<'a> = (usize, &'a str); // command id and label; id 0 = separator
 
-pub fn menu(h: HWND, items: &[(&str, &[Item])]) {
+/// The window's menus: shown in the row under the title bar (the tools open them from buttons or from that row).
+pub fn menu(h: HWND, items: &[(&str, &[Item])]) -> HMENU {
     theme::hook(h);
     unsafe {
         let bar = CreateMenu();
@@ -212,7 +213,8 @@ pub fn menu(h: HWND, items: &[(&str, &[Item])]) {
             }
             AppendMenuW(bar, MF_POPUP | MF_OWNERDRAW, m as usize, theme::add_menu_label(title) as *const u16);
         }
-        SetMenu(h, bar);
+        theme::set_menu(h, bar);
+        bar
     }
 }
 
