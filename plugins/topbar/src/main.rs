@@ -1090,6 +1090,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
         },
+        WM_TIMER if wp == liquid::ADAPT_TIMER => {
+            // a change behind the bar waited its turn after the last new glass: look again now
+            KillTimer(hwnd, liquid::ADAPT_TIMER);
+            if crate::mac() && i18n::style::style().glass() && IsWindowVisible(hwnd) != 0 && !FULLSCREEN.load(Relaxed) && !DESK_HIDE.load(Relaxed) && HOT.get() == NONE && !fly::any_open() {
+                liquid::refresh(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
         WM_TIMER if wp == tray::hover::TIMER => tray::hover::show(hwnd),
         WM_TIMER if wp == 44 => edge_watch(hwnd),
         WM_TIMER if wp == 45 => drop_target::bring_rest(hwnd), // a drag rested on an app button: its first window comes forward
@@ -1465,6 +1473,31 @@ pub(crate) unsafe fn apply_main_scale(s: f32) -> bool {
     changed
 }
 
+/// Starts the elevated `topbar` scheduled task in place of this process: true when it was started (this process
+/// then leaves). A fresh marker in %TEMP% (another start handed over a moment ago) or a task that does not start
+/// keeps this process as the bar, so a missing task cannot make a loop of starts.
+fn hand_over_to_task() -> bool {
+    use std::os::windows::process::CommandExt;
+    let marker = std::env::temp_dir().join("winrust-topbar-elevate.txt");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if std::fs::read_to_string(&marker).ok().and_then(|t| t.trim().parse::<u64>().ok()).is_some_and(|t| now >= t && now - t < 30) {
+        return false;
+    }
+    let _ = std::fs::write(&marker, now.to_string());
+    let started = std::process::Command::new("schtasks")
+        .args(["/run", "/tn", "topbar"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .status()
+        .is_ok_and(|s| s.success());
+    if !started {
+        let _ = std::fs::remove_file(&marker);
+    }
+    started
+}
+
 fn main() {
     unsafe {
         // `topbar --activate <app id>`: the short-lived helper of an elevated bar (see activate_app); no bar, no hooks
@@ -1585,6 +1618,12 @@ fn main() {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            return;
+        }
+        // A bar without administrator rights gets no keys typed into an elevated window (UIPI drops them at the
+        // keyboard hook), which stopped the PrtSc region snip while such a window was in front. The bar always starts
+        // from the scheduled task `topbar` (highest rights), so a plain start hands over to it and leaves.
+        if !winrust_common::proc::elevated() && hand_over_to_task() {
             return;
         }
         // Atomic single-instance guard (FindWindow alone raced when two launchers started us at once); the handle lives until exit.

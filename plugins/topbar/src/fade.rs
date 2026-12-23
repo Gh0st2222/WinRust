@@ -12,6 +12,13 @@ pub(crate) fn length_ms(look: u8) -> u32 {
     if look == 0 { 1000 } else { (look as u32 * 1000).min(1000) }
 }
 
+/// How long a new glass takes when one is still on its way (something keeps moving behind the bar): a third of
+/// the full way, within 160..360 ms, so the dock follows a change that keeps going instead of starting over for a
+/// whole second every time.
+pub(crate) fn handover_ms(look: u8) -> u32 {
+    (length_ms(look) / 3).clamp(160, 360)
+}
+
 /// How far the way is after `ms` of `length` ms, 0..=256. Even steps: one way goes straight over into the next.
 pub(crate) fn part(ms: u32, length: u32) -> u32 {
     if length == 0 { 256 } else { (ms.min(length) * 256 / length).min(256) }
@@ -98,6 +105,8 @@ mod tests {
         assert_eq!([length_ms(0), length_ms(1), length_ms(2), length_ms(10)], [1000, 1000, 1000, 1000]);
         assert_eq!([part(0, 1000), part(500, 1000), part(1000, 1000), part(5000, 1000)], [0, 128, 256, 256]);
         assert_eq!(part(10, 0), 256, "no way to go: there at once");
+        // a new glass while one is still on its way takes a short step, not the whole way again
+        assert_eq!([handover_ms(0), handover_ms(1), handover_ms(2)], [333, 333, 333]);
     }
 
     #[test]

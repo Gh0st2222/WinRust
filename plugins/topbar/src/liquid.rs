@@ -194,6 +194,10 @@ struct Cache {
     cap: Area,
     cap_px: Vec<u32>,
     serial: u64,
+    /// The copy the glass on screen was made from (small changes are tolerated: the bar does not twitch for
+    /// them), and when the glass last went over to a new one (at most once in `ADAPT_MIN_MS`).
+    based_px: Vec<u32>,
+    adapted: Option<std::time::Instant>,
     /// The copy is out of date (the dock: something moved behind it).
     stale: bool,
     /// A frame of this window is on screen (so a new copy has to leave the window out).
@@ -246,6 +250,33 @@ impl Drop for Fade {
 
 const FADE_TIMER: usize = 0x4C51; // on the surface's own window, with a procedure of its own
 const FADE_STEP_MS: u32 = 30;
+
+/// The backdrop never stands perfectly still (a cursor, a progress ring, a video edge, the wallpaper's dithering):
+/// a surface looks behind itself when `ADAPT_TIMER` fires with `refresh`, a moment after a change waited its turn.
+pub(crate) const ADAPT_TIMER: usize = 49;
+/// Pixels whose colour differs by more than this in some channel count as moved (noise stays below it).
+const DIFF_FLOOR: u32 = 12;
+/// How many pixels of the copy must have moved since the last one for the glass to be made anew: 1/250 of it.
+const STEP_QUOTA: usize = 250;
+/// ... or since the copy the glass was made from: 1/40 of it (a slow drift adds up to this).
+const DRIFT_QUOTA: usize = 40;
+/// Shortest time between two new glasses of one surface.
+const ADAPT_MIN_MS: std::time::Duration = std::time::Duration::from_millis(320);
+
+/// How many pixels of the two copies differ (by more than `DIFF_FLOOR` in some colour channel).
+fn moved_px(a: &[u32], b: &[u32]) -> usize {
+    if a.len() != b.len() {
+        return a.len().max(b.len()); // nothing to compare with: all of it is new
+    }
+    a.iter()
+        .zip(b)
+        .filter(|p| {
+            let (x, y) = (*p.0, *p.1);
+            let d = |s: u32| ((x >> s) & 255).abs_diff((y >> s) & 255);
+            d(0).max(d(8)).max(d(16)) > DIFF_FLOOR
+        })
+        .count()
+}
 
 /// A step of the way of `hwnd`'s frame to its new glass: the two kept frames mixed and shown, nothing painted.
 unsafe extern "system" fn fade_step(hwnd: HWND, _msg: u32, id: usize, _time: u32) {
@@ -323,7 +354,8 @@ unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, lean: b
             if from[..] == frame[..] {
                 e.fade = None;
             } else if let Some(f) = &mut e.fade {
-                (f.from, f.t0, f.ms) = (from, std::time::Instant::now(), crate::fade::length_ms(look));
+                // a way already under way: the new glass takes a short step, so a change that keeps going is followed
+                (f.from, f.t0, f.ms) = (from, std::time::Instant::now(), crate::fade::handover_ms(look));
             } else {
                 let screen = GetDC(null_mut());
                 let dc = CreateCompatibleDC(screen);
@@ -580,19 +612,33 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
             let t0 = std::time::Instant::now();
             let px = grab_for(hwnd, shown, want);
             trace(if shown { "capture-behind" } else { "capture" }, t0, want.right - want.left, want.bottom - want.top);
-            CACHE.with_borrow_mut(|c| {
+            let later = CACHE.with_borrow_mut(|c| {
                 if c.len() > 12 {
                     c.retain(|&k, _| k == id || IsWindow(k as HWND) != 0);
                 }
                 let e = c.entry(id).or_default();
-                // the same picture as before (nothing moved behind the glass): the glass made from it stands
-                if e.cap != want || e.cap_px != px {
-                    e.cap = want;
-                    e.cap_px = px;
+                // The glass goes over to a new one when enough moved since the last copy (a window really passed
+                // behind the bar), or when what moved since the copy the glass was made from adds up past the drift
+                // limit; small changes on their own are tolerated. Then not more often than `ADAPT_MIN_MS`.
+                let total = px.len().max(1);
+                let since_copy = if e.cap == want { moved_px(&e.cap_px, &px) } else { total };
+                let since_glass = moved_px(&e.based_px, &px);
+                let due = since_copy * STEP_QUOTA >= total || since_glass * DRIFT_QUOTA >= total;
+                let wait = e.adapted.map_or(std::time::Duration::ZERO, |t| ADAPT_MIN_MS.saturating_sub(t.elapsed()));
+                let later = (due && !wait.is_zero()).then(|| (wait.as_millis() as u32).max(40));
+                if due && later.is_none() {
                     e.serial = SERIAL.fetch_add(1, Relaxed);
+                    e.based_px.clone_from(&px);
+                    e.adapted = Some(std::time::Instant::now());
                 }
-                e.stale = false;
+                e.cap = want;
+                e.cap_px = px;
+                e.stale = due; // a change that waits for its turn is looked at again by the timer
+                later
             });
+            if let Some(ms) = later {
+                SetTimer(hwnd, ADAPT_TIMER, ms, None);
+            }
         }
     }
     CACHE.with_borrow_mut(|c| {
@@ -1059,5 +1105,40 @@ mod tests {
             assert!(CACHE.with_borrow(|c| c.get(&(hwnd as isize)).is_some_and(|e| e.fade.is_none() && e.was.is_empty())));
         }
         forget(hwnd);
+    }
+
+    #[test]
+    fn small_changes_are_tolerated_and_big_ones_count() {
+        let base = vec![0xFF20_2020u32; 1000];
+        assert_eq!(moved_px(&base, &base), 0);
+        // noise under the floor does not count; one channel over it does
+        let mut noisy = base.clone();
+        for p in noisy.iter_mut().take(50) {
+            *p = 0xFF20_2020 + DIFF_FLOOR; // blue + 12: still under the limit
+        }
+        assert_eq!(moved_px(&base, &noisy), 0);
+        let mut one = base.clone();
+        one[7] = 0xFF20_2020 + DIFF_FLOOR + 1;
+        assert_eq!(moved_px(&base, &one), 1);
+        // a cursor-sized change (3 px of 1000) is under the step quota, a real move (5 px) is over it
+        let mut c = base.clone();
+        for p in c.iter_mut().take(3) {
+            *p = 0xFF00_0000;
+        }
+        assert!(moved_px(&base, &c) * STEP_QUOTA < 1000);
+        for p in c.iter_mut().skip(3).take(2) {
+            *p = 0xFF00_0000;
+        }
+        assert!(moved_px(&base, &c) * STEP_QUOTA >= 1000);
+        // drift: a slow change adds up to the drift limit on the fortieth pixel
+        let mut d = base.clone();
+        for p in d.iter_mut().take(24) {
+            *p = 0xFF00_0000;
+        }
+        assert!(moved_px(&base, &d) * DRIFT_QUOTA < 1000);
+        d[24] = 0xFF00_0000;
+        assert!(moved_px(&base, &d) * DRIFT_QUOTA >= 1000);
+        // copies of different sizes have nothing in common
+        assert_eq!(moved_px(&[], &base), 1000);
     }
 }
