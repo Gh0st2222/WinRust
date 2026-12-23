@@ -200,7 +200,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     match msg {
         WM_CREATE => {
             let tree = tree(h, 1);
-            let info = ctl(h, "EDIT", "", (ES_MULTILINE | ES_READONLY) as u32, WS_EX_CLIENTEDGE, 2);
+            let info = text_view(h, 2);
             CTL.set([tree as isize, info as isize]);
             menu(h, &[(t!("Действие", "Action", tw: "動作", uk: "Дія"), &[
                 (1, t!("Включить", "Enable", tw: "啟用", uk: "Увімкнути")),

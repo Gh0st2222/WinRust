@@ -73,6 +73,29 @@ fn label(dc: HDC, s: &str, r: RECT, colour: u32, format: u32) {
     }
 }
 
+/// Opts the process into the dark classic controls (uxtheme!SetPreferredAppMode, an undocumented export that
+/// dark Win32 apps use). Without it the DarkMode_* theme names below fall back to the light theme: the controls
+/// keep a dark interior from WM_CTLCOLOR but draw white scrollbars and light borders. Call before the first window
+/// is created; `light` picks the light variant again for the light styles.
+pub fn preferred_mode(light: bool) {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    unsafe {
+        let m = GetModuleHandleW(w("uxtheme.dll").as_ptr());
+        if m.is_null() {
+            return;
+        }
+        // ordinals: 135 SetPreferredAppMode (1 allow dark, 2 force dark, 3 force light), 136 FlushMenuThemes
+        if let Some(set) = GetProcAddress(m, 135 as *const u8) {
+            let f: unsafe extern "system" fn(u32) -> u32 = std::mem::transmute(set);
+            f(if light { 3 } else { 2 });
+        }
+        if let Some(flush) = GetProcAddress(m, 136 as *const u8) {
+            let f: unsafe extern "system" fn() = std::mem::transmute(flush);
+            f();
+        }
+    }
+}
+
 /// Call once the controls exist.
 pub fn attach(main: HWND) {
     hook(main);
@@ -107,8 +130,51 @@ pub fn colour(edit: HWND) {
     send(edit, EM_SETMODIFY, dirty as usize, 0);
 }
 
+/// uxtheme ordinal 133: marks one window as dark-mode capable so SetWindowTheme's DarkMode_* names take effect.
+unsafe fn allow_dark(h: HWND) {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let m = unsafe { GetModuleHandleW(w("uxtheme.dll").as_ptr()) };
+    if m.is_null() {
+        return;
+    }
+    if let Some(f) = unsafe { GetProcAddress(m, 133 as *const u8) } {
+        let f: unsafe extern "system" fn(HWND, i32) -> i32 = unsafe { std::mem::transmute(f) };
+        unsafe { f(h, 1) };
+    }
+}
+
+/// A control's client edge (WS_EX_CLIENTEDGE) is drawn by Windows in its light system colours in every theme, and a
+/// dark theme does not touch it. After the control has painted its own frame and scrollbars, the outer edge is
+/// covered with the style's hairline; the scrollbars inside it stay as the control drew them.
+unsafe extern "system" fn child_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    let r = unsafe { DefSubclassProc(h, msg, wp, lp) };
+    if msg == WM_NCPAINT || msg == WM_NCACTIVATE {
+        let line = pal().line;
+        unsafe {
+            let mut wr: RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut wr);
+            let (w, ht) = (wr.right - wr.left, wr.bottom - wr.top);
+            let (ex, ey) = (GetSystemMetrics(SM_CXEDGE).max(1), GetSystemMetrics(SM_CYEDGE).max(1));
+            let dc = GetWindowDC(h);
+            if !dc.is_null() && w > 2 * ex && ht > 2 * ey {
+                for edge in [
+                    RECT { left: 0, top: 0, right: w, bottom: ey },
+                    RECT { left: 0, top: ht - ey, right: w, bottom: ht },
+                    RECT { left: 0, top: ey, right: ex, bottom: ht - ey },
+                    RECT { left: w - ex, top: ey, right: w, bottom: ht - ey },
+                ] {
+                    fill(dc, &edge, line);
+                }
+                ReleaseDC(h, dc);
+            }
+        }
+    }
+    r
+}
+
 unsafe extern "system" fn style_child(h: HWND, _: LPARAM) -> i32 {
     let p = pal();
+    unsafe { allow_dark(h) };
     let mut name = [0u16; 64];
     unsafe { GetClassNameW(h, name.as_mut_ptr(), 64) };
     let class = from_w(&name).to_ascii_lowercase();
@@ -118,6 +184,10 @@ unsafe extern "system" fn style_child(h: HWND, _: LPARAM) -> i32 {
         _ => "Explorer",
     };
     unsafe { SetWindowTheme(h, w(theme).as_ptr(), null()) };
+    // the client edge Windows draws around a control stays light even in dark mode: the style's hairline goes over it
+    if unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_CLIENTEDGE != 0 {
+        unsafe { SetWindowSubclass(h, Some(child_proc), 3, 0) };
+    }
     match class.as_str() {
         "richedit50w" => colour(h),
         "syslistview32" => {
@@ -154,7 +224,9 @@ fn apply(main: HWND) {
     unsafe {
         // the frame: dark title bar, corner preference, border and caption colours (the last three are Windows 11 only)
         let caption = if GetPropW(main, w("wr-strip").as_ptr()).is_null() { p.bg } else { strip() };
-        winrust_common::style::apply_frame(main, Some(caption), None);
+        // on Oxid the caption takes the accent tint, like every other window
+        winrust_common::style::apply_frame(main, Some(style::frame_ink(caption, p.line).0), None);
+        allow_dark(main);
         EnumChildWindows(main, Some(style_child), 0);
         let bar = GetMenu(main);
         if !bar.is_null() {
@@ -171,6 +243,7 @@ fn apply(main: HWND) {
 
 fn restyle(main: HWND) {
     style::reload();
+    preferred_mode(style::style().light());
     let old = FONT.get();
     if old != 0 {
         FONT.set(0);

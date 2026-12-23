@@ -325,8 +325,7 @@ fn toast(title: &str, body: &str, open: Option<String>) {
     }
     let geo = geometry(body, open.is_some());
     let h = window("wintools-toast", title, WIDTH, 100, toast_proc, WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED);
-    let p = pal();
-    let rounded = unsafe { winrust_common::style::apply_frame(h, None, Some(p.line)) };
+    let rounded = unsafe { winrust_common::style::apply_frame(h, None, None) };
     let mut area: RECT = unsafe { std::mem::zeroed() };
     unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0) };
     let gap = px(12);

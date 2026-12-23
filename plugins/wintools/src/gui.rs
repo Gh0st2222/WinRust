@@ -178,6 +178,16 @@ pub fn ctl(parent: HWND, class: &str, label: &str, style: u32, ex: u32, id: usiz
     }
 }
 
+/// A read-only multi-line text view. RichEdit (the editor Notepad uses) rather than a classic EDIT: a classic
+/// EDIT keeps a light scrollbar and client edge that no theme darkens, RichEdit's scrollbar follows the theme.
+pub fn text_view(parent: HWND, id: usize) -> HWND {
+    let h = ctl(parent, "RICHEDIT50W", "", WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32, WS_EX_CLIENTEDGE, id);
+    send(h, crate::richedit::EM_SETTEXTMODE, crate::richedit::TM_PLAINTEXT as usize, 0);
+    let pad = px(6) as isize;
+    send(h, EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize, pad | pad << 16);
+    h
+}
+
 pub fn place(h: HWND, x: i32, y: i32, cx: i32, cy: i32) {
     unsafe { MoveWindow(h, x, y, cx.max(0), cy.max(0), 1) };
 }

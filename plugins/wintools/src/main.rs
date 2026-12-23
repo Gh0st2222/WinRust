@@ -41,6 +41,9 @@ fn main() {
     } else {
         tool
     };
+    theme::preferred_mode(winrust_common::style::style().light());
+    // RichEdit (Notepad's editor, and the read-only text views) registers its window class when msftedit loads
+    unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(gui::w("Msftedit.dll").as_ptr()) };
     if let Some(i) = TOOLS.iter().position(|&t| t == tool) {
         gui::ICON.store(i + 1, std::sync::atomic::Ordering::Relaxed);
         // separate taskbar buttons, each with its own icon

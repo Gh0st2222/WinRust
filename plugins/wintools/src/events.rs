@@ -241,7 +241,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             send(search, EM_SETCUEBANNER, 1, w(t!("Поиск: источник, код, текст", "Search: source, id, text", tw: "搜尋：來源、識別碼、文字", uk: "Пошук: джерело, код, текст")).as_ptr() as isize);
             send(combo, CB_SETCURSEL, 0, 0);
             let list = list(h, 2, &[(t!("Уровень", "Level", tw: "層級", uk: "Рівень"), 130), (t!("Время", "Time", tw: "時間", uk: "Час"), 150), (t!("Источник", "Source", tw: "來源", uk: "Джерело"), 340), (t!("Код", "ID", tw: "識別碼", uk: "Код"), 70)]);
-            let text = ctl(h, "EDIT", "", WS_VSCROLL | (ES_MULTILINE | ES_READONLY) as u32, WS_EX_CLIENTEDGE, 3);
+            let text = text_view(h, 3);
             CTL.set([combo as isize, list as isize, text as isize, level as isize, search as isize]);
             menu(h, &[(t!("Действие", "Action", tw: "動作", uk: "Дія"), &[(2, t!("Обновить\tF5", "Refresh\tF5", tw: "重新整理\tF5", uk: "Оновити\tF5")), (6, t!("Экспорт в .evtx…", "Export as .evtx…", tw: "匯出為 .evtx…", uk: "Експорт у .evtx…")), (7, t!("Очистить журнал…", "Clear log…", tw: "清除記錄…", uk: "Очистити журнал…")), (3, t!("Перезапустить от администратора", "Restart as administrator", tw: "以系統管理員身分重新啟動", uk: "Перезапустити від адміністратора"))])]);
         }
