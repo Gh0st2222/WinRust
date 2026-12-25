@@ -1,0 +1,24 @@
+# Fails a pull request whose commits name Claude as author or co-author: a squash merge would copy that credit to main.
+# It matches Claude's email, so human co-authors are not affected.
+name: no claude credit
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  no-claude-credit:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          commits=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" \
+            --jq '.[].commit | .author.email, .message')
+          if grep -qi 'noreply@anthropic\.com' <<< "$commits"; then
+            echo "::error::Remove Claude as author or co-author from your commits, then force-push."
+            exit 1
+          fi

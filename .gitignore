@@ -3,6 +3,7 @@ target/
 /ripgrep
 /payload/*.exe
 *.log
-.claude/
+**/.claude/*
+!/.claude/settings.json
 CLAUDE.md
 .agent-notes/
