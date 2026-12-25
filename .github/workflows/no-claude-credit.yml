@@ -20,5 +20,6 @@ jobs:
             --jq '.[].commit | .author.email, .message')
           if grep -qi 'noreply@anthropic\.com' <<< "$commits"; then
             echo "::error::Remove Claude as author or co-author from your commits, then force-push."
+            echo '::notice::To stop Claude Code from adding this again, put "attribution": { "commit": "", "pr": "" } in ~/.claude/settings.json. See "Using Claude Code" in CONTRIBUTING.md.'
             exit 1
           fi

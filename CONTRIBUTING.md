@@ -77,6 +77,21 @@ Save any existing Windows values before changing them so they can be restored wh
 
 User-facing translations use the `t!` and `tf!` macros in `common/`. A new language needs to be added to the language definitions and supplied for every text; languages without a translation fall back to English.
 
+## Using Claude Code
+
+Commits must not name Claude as author or co-author; a check fails pull requests that do. This repository's `.claude/settings.json` already turns that credit off, but only on branches that include the file. We recommend turning it off for all your projects by adding this to `~/.claude/settings.json` (on Windows, `%USERPROFILE%\.claude\settings.json`):
+
+```json
+{
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  }
+}
+```
+
+If the file already has other settings, add only the `attribution` part. This affects new commits and pull requests; remove the credit from existing commits yourself, then force-push.
+
 ## Pull requests
 
 Before opening a pull request:
