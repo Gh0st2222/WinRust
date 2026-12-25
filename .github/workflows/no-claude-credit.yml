@@ -1,11 +1,8 @@
 # Fails a pull request whose commits name Claude as author or co-author: a squash merge would copy that credit to main.
 # It matches Claude's email, so human co-authors are not affected.
-# Run it by hand (Actions > no claude credit > Run workflow) to check every open pull request at once: the result is
-# posted as a commit status with the same name, without starting the builds.
 name: no claude credit
 on:
   pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,7 +10,6 @@ permissions:
 
 jobs:
   no-claude-credit:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -27,49 +23,3 @@ jobs:
             echo '::notice::To stop Claude Code from adding this again, put "attribution": { "commit": "", "pr": "" } in ~/.claude/settings.json. See "Using Claude Code" in CONTRIBUTING.md.'
             exit 1
           fi
-
-  all-open-prs:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-      statuses: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          prs=$(gh api graphql --paginate -F owner="${GITHUB_REPOSITORY%/*}" -F repo="${GITHUB_REPOSITORY#*/}" -f query='
-            query($owner: String!, $repo: String!, $endCursor: String) {
-              repository(owner: $owner, name: $repo) {
-                pullRequests(states: OPEN, first: 50, after: $endCursor) {
-                  pageInfo { hasNextPage endCursor }
-                  nodes { number headRefOid commits(first: 100) { totalCount nodes { commit { message author { email } } } } }
-                }
-              }
-            }' --jq '.data.repository.pullRequests.nodes[] | [.number, .headRefOid, .commits.totalCount,
-              any(.commits.nodes[].commit | (.author.email // ""), .message; test("noreply@anthropic\\.com"; "i"))] | @tsv')
-          clean=0; credited=0; errors=0
-          while IFS=$'\t' read -r number sha total found; do
-            [ -n "$number" ] || continue
-            # the query returns the first 100 commits; read the rest of a longer pull request separately
-            if [ "$found" = false ] && [ "$total" -gt 100 ]; then
-              if ! commits=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$number/commits" \
-                --jq '.[].commit | .author.email, .message' < /dev/null); then
-                echo "::warning::#$number: could not read its commits"; errors=$((errors + 1)); continue
-              fi
-              if grep -qi 'noreply@anthropic\.com' <<< "$commits"; then found=true; fi
-            fi
-            if [ "$found" = true ]; then
-              state=failure; text='Remove Claude as author or co-author from your commits'; credited=$((credited + 1))
-            else
-              state=success; text='No commit credits Claude'; clean=$((clean + 1))
-            fi
-            echo "#$number $state"
-            gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state="$state" -f context=no-claude-credit -f description="$text" \
-              -f target_url="https://github.com/$GITHUB_REPOSITORY/blob/main/CONTRIBUTING.md#using-claude-code" --silent < /dev/null ||
-              { echo "::warning::#$number: could not post the result"; errors=$((errors + 1)); }
-            sleep 1 # GitHub limits how fast results can be posted
-          done <<< "$prs"
-          echo "$credited open pull requests credit Claude, $clean do not, $errors errors." | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$errors" -eq 0 ]
