@@ -1,8 +1,10 @@
 # Fails a pull request whose commits name Claude as author or co-author: a squash merge would copy that credit to main.
 # It matches Claude's email, so human co-authors are not affected.
+# It also fails if the description has a "Generated with Claude Code" line; editing the description runs the check again.
 name: no claude credit
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -16,10 +18,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
+          failed=0
           commits=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" \
             --jq '.[].commit | .author.email, .message')
           if grep -qi 'noreply@anthropic\.com' <<< "$commits"; then
             echo "::error::Remove Claude as author or co-author from your commits, then force-push."
+            failed=1
+          fi
+          # read from the API, not the event, so that a re-run sees the current text; only a line of its own counts
+          line=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'any((.body // "") | split("\n")[];
+            test("^[^a-z0-9]*generated with \\[?claude code\\]?(\\(https?://[^)]*\\))?[^a-z0-9]*$"; "i"))')
+          if [ "$line" = true ]; then
+            echo '::error::Remove the "Generated with Claude Code" line from the pull request description.'
+            failed=1
+          fi
+          if [ "$failed" = 1 ]; then
             echo '::notice::To stop Claude Code from adding this again, put "attribution": { "commit": "", "pr": "" } in ~/.claude/settings.json. See "Using Claude Code" in CONTRIBUTING.md.'
             exit 1
           fi
