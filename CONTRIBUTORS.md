@@ -1,6 +1,6 @@
 # Contributors
 
-WinRust is stronger because of the time, ideas, code, testing, and feedback shared by its community. We are sincerely grateful to every contributor recognized below for helping improve the project and make it useful to others. The current `main` history credits 73 contributors through commits. The list also recognizes the original creator of Oxid, [@bloodyhill](https://github.com/bloodyhill), and project maintainers [@Lemxy](https://github.com/Lemxy) and [@ValkyrieOS](https://github.com/ValkyrieOS). Pull request numbers are shown where they could be matched to the contribution history.
+WinRust is stronger because of the time, ideas, code, testing, and feedback shared by its community. We are sincerely grateful to every contributor recognized below for helping improve the project and make it useful to others. The current `main` history credits 72 contributors through commits. The list also recognizes the original creator of Oxid, [@bloodyhill](https://github.com/bloodyhill), and project maintainers [@Lemxy](https://github.com/Lemxy) and [@ValkyrieOS](https://github.com/ValkyrieOS). Pull request numbers are shown where they could be matched to the contribution history.
 
 | Contributor | Pull requests or role |
 |---|---|
@@ -16,7 +16,6 @@ WinRust is stronger because of the time, ideas, code, testing, and feedback shar
 | [@booo334](https://github.com/booo334) | Commits |
 | [@Brinsleym](https://github.com/Brinsleym) | #934 radio switches report when Windows refuses them, #942 the Performance header shows the whole device name, #946 right-click menu and graph views on the Performance page, #951 explorer's desktop-swipe message reaches the elevated tray host, #959 topbar steps aside while a restarted Explorer becomes the shell |
 | [@chengzhi-c](https://github.com/chengzhi-c) | #366 |
-| [@claude](https://github.com/claude) | Commits |
 | [@codebuff-team](https://github.com/codebuff-team) | Commits |
 | [@CoolYsl](https://github.com/CoolYsl) | #790, #828, #831 |
 | [@cute-johnny](https://github.com/cute-johnny) | #181 the Start button in the far left corner |
