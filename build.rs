@@ -7,11 +7,12 @@ fn main() {
     println!("cargo:rerun-if-changed=payload.txt");
     embed_resource::compile("app.rc", embed_resource::NONE).manifest_required().unwrap();
 
-    // payload.txt -> `const PAYLOAD: [(&str, &[u8]); N]` with every listed exe from payload\ embedded.
+    // payload.txt -> `static PAYLOAD: [(&str, &[u8]); N]` with every listed exe from payload\ embedded. Not a `const`: each
+    // use of one may carry its own copy, and with ThinLTO the installer held every exe three times (139 MB instead of 47).
     let root = env::var("CARGO_MANIFEST_DIR").unwrap();
     let list = fs::read_to_string(Path::new(&root).join("payload.txt")).expect("payload.txt");
     let names: Vec<&str> = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| l.split('=').next().unwrap().trim()).collect();
-    let mut code = format!("pub(crate) const PAYLOAD: [(&str, &[u8]); {}] = [\n", names.len());
+    let mut code = format!("pub(crate) static PAYLOAD: [(&str, &[u8]); {}] = [\n", names.len());
     for n in &names {
         let p = Path::new(&root).join("payload").join(n);
         assert!(p.is_file(), r"payload\{n} is missing: run scripts\build-all.ps1 (or scripts\build-plugins.ps1) first");
