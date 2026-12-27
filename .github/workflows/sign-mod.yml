@@ -23,6 +23,7 @@ jobs:
       actions: read # the protection and branch rules of the environment
     outputs:
       files: ${{ steps.check.outputs.files }} # the checked names: the sign job must not read the input itself
+      hashes: ${{ steps.check.outputs.hashes }} # what the reviewer sees, in the same order
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,7 +43,7 @@ jobs:
           # GitHub makes a missing environment by itself, without any protection: then anyone who can run this could sign
           environment="repos/$GITHUB_REPOSITORY/environments/mod-signing"
           rules=$(gh api "$environment" --jq '[.protection_rules[]? | select(.type == "required_reviewers")]
-            | "\(length) \(any(.prevent_self_review == true))"') || fail "Could not read the mod-signing environment. HTTP 404 above: it does not exist yet, see mods/README.md."
+            | "\([.[].reviewers[]?] | length) \(any(.prevent_self_review == true))"') || fail "Could not read the mod-signing environment. HTTP 404 above: it does not exist yet, see mods/README.md."
           read -r reviewers two_people <<< "$rules"
           [ "$reviewers" -gt 0 ] || fail "The mod-signing environment has no required reviewers: see mods/README.md."
           # with another branch allowed, a changed copy of this workflow there could ask for the key
@@ -64,14 +65,18 @@ jobs:
             echo "| File | SHA-256 |"
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
+          hashes=()
           for f in "${files[@]}"; do
             [[ "$f" =~ ^[A-Za-z0-9_-]+\.(txt|rhai)$ ]] || fail "Not the name of a mod file."
             [ -f "mods/$f" ] || fail "$f is not in mods/ on main."
+            [ ! -L "mods/$f" ] || fail "$f is a symbolic link: the store would get the link, not the file shown here."
             cut -d'|' -f1 mods/index.txt | tr -d ' \t\r' | grep -qxF -- "$f" || fail "$f is not listed in mods/index.txt."
             sha=$(sha256sum "mods/$f" | cut -d' ' -f1)
+            hashes+=("$sha")
             echo "| [$f]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/mods/$f) | \`$sha\` |" >> "$GITHUB_STEP_SUMMARY"
           done
           echo "files=${files[*]}" >> "$GITHUB_OUTPUT"
+          echo "hashes=${hashes[*]}" >> "$GITHUB_OUTPUT"
 
   sign:
     needs: check
@@ -90,14 +95,20 @@ jobs:
         env:
           MODS_SIGNING_KEY: ${{ secrets.MODS_SIGNING_KEY }}
           FILES: ${{ needs.check.outputs.files }}
+          HASHES: ${{ needs.check.outputs.hashes }}
         run: |
           if (-not $env:MODS_SIGNING_KEY) { throw 'The mod-signing environment has no MODS_SIGNING_KEY secret: see mods/README.md.' }
+          $files = $env:FILES -split ' '
+          $hashes = $env:HASHES -split ' '
+          for ($i = 0; $i -lt $files.Count; $i++) {
+              if ((Get-FileHash "mods\$($files[$i])" -Algorithm SHA256).Hash -ne $hashes[$i]) { throw "$($files[$i]) is not the file the reviewer approved: its SHA-256 differs from the summary." }
+          }
           $key = Join-Path $env:RUNNER_TEMP 'mods-signing.key'
           try {
               [IO.File]::WriteAllText($key, $env:MODS_SIGNING_KEY.Trim())
               $env:MODS_SIGNING_KEY = $null
               $env:WINRUST_SIGNING_KEY = $key
-              .\scripts\sign-mods.ps1 -Moderators -Files ($env:FILES -split ' ')
+              .\scripts\sign-mods.ps1 -Moderators -Files $files
           } finally { Remove-Item $key -ErrorAction SilentlyContinue }
       - name: Push a branch with the signed list
         shell: bash
@@ -105,11 +116,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FILES: ${{ needs.check.outputs.files }}
         run: |
+          remote="https://x-access-token:$GH_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY"
+          # the run may have waited long for its reviewer: a hash of a file that main no longer has would only break the mod
+          git fetch -q --depth=1 "$remote" refs/heads/main
+          read -ra files <<< "$FILES"
+          changed=$(git diff --name-only HEAD FETCH_HEAD -- mods-key.pub mods/checked.txt mods/checked.sig "${files[@]/#/mods/}")
+          if [ -n "$changed" ]; then echo "::error::Changed on main since this run started: ${changed//$'\n'/, }. Review it and start a new run."; exit 1; fi
           branch="feature/sign-mods-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" # other names are closed by the branch rules
           git add mods/checked.txt mods/checked.sig
           if git diff --cached --quiet; then echo "Already signed, nothing to do." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -q -m "mods: mark as checked: $FILES" -m "Signed by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          git push -q "https://x-access-token:$GH_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY" "HEAD:refs/heads/$branch"
+          git push -q "$remote" "HEAD:refs/heads/$branch"
           echo "Signed. **[Open the pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)** and merge it: the store shows the mark once it is on main." >> "$GITHUB_STEP_SUMMARY"

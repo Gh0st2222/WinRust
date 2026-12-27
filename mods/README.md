@@ -143,7 +143,9 @@ After reviewing a mod (and its every later change), once it is on `main`:
 
 1. **Actions → sign mod → Run workflow**, and type the file name (several: separated by spaces).
 2. A reviewer of the `mod-signing` environment opens the run, compares the files and hashes in its summary with what was reviewed, and approves.
-3. Open the pull request from the link in the summary and merge it. The store shows the mark, no WinRust update needed.
+3. Open the pull request from the link in the summary and merge it soon. The store shows the mark, no WinRust update needed.
+
+If the mod or the list changes on `main` before the run is approved, the run stops: review the mod again and start a new one. The `build` check of the pull request fails if a hash it adds does not match the mod. If the mod changes after that check, sign it again, as after every change.
 
 It writes the files' SHA-256 into `checked.txt` and signs the list into `checked.sig` with the moderators' key, which can sign nothing but this list. Merge one such pull request before starting the next: both change the same list. Never edit `checked.txt` or `verified.txt` by hand: the signature stops matching and every mod in that list loses its mark. The workflow then refuses to sign until `checked.txt` and `checked.sig` are restored.
 

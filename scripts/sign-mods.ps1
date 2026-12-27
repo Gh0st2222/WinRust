@@ -23,6 +23,9 @@ if (Test-Path $list) {
         if ($LASTEXITCODE) { throw 'mods\checked.txt does not match checked.sig and mods-key.pub, so its entries cannot be kept. Restore both files, or delete both to start a new list.' }
     }
     Get-Content $list -Encoding UTF8 | Select-Object -Skip 1 | ForEach-Object { $h, $f = $_ -split ' ', 2; if ($f) { $map[$f] = $h } }
+} elseif ($Moderators -and (Test-Path $sig)) {
+    # half deleted: a new list here would drop the marks of all the other mods without a word
+    throw 'mods\checked.txt is missing but checked.sig is there. Restore both files, or delete both to start a new list.'
 }
 $index = Get-Content (Join-Path $mods 'index.txt') -Encoding UTF8
 foreach ($f in $Files) {
