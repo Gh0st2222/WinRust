@@ -4,6 +4,7 @@ Over 300 lines is a warning: look for a seam to split the file at. Over 500 line
 
 With --base (CI on a pull request) only the change itself is judged: a file fails when the change takes it over 500 lines
 or makes a file already over 500 longer. A file that is too long on the base branch does not fail an unrelated change.
+A moved file keeps its old length as the allowance; `git add` the move first, git does not see it otherwise.
 Without --base every file is judged, and a file listed in GRANDFATHERED may shrink but not grow.
 The generated/static data tables the ADR names are listed in TABLES.
 
@@ -141,6 +142,11 @@ def is_test_file(rel):
     return 'tests' in parts[:-1] or parts[-1] == 'tests.rs' or parts[-1].endswith('_tests.rs')
 
 
+def is_checked(rel):
+    """Whether the limit applies to this path."""
+    return rel.endswith('.rs') and not rel.startswith('vendor/') and rel not in TABLES and not is_test_file(rel)
+
+
 def git(*args):
     """Output of a git command in the repository, None if it fails."""
     run = subprocess.run(['git', '-C', str(ROOT), *args], capture_output=True)
@@ -154,15 +160,17 @@ class Base:
         self.commit = (git('merge-base', ref, 'HEAD') or '').strip()
         if not self.commit:
             sys.exit(f'ADR-0001: no common commit with {ref}; fetch it first')
-        # a moved file keeps the length it had under its old name
+        # A moved file keeps the length it had under its old name, but not an exemption: a table, test or vendored file
+        # moved to a path the limit applies to counts as new. So does a move with over half of the lines rewritten (git's -M).
         self.moved = {}
         for line in (git('-c', 'core.quotePath=false', 'diff', '--name-status', '-M', '--diff-filter=R', self.commit) or '').splitlines():
             _, old, new = line.split('\t')
             self.moved[new] = old
 
     def text(self, rel):
-        """The file's text before the change, None if it is new."""
-        return git('show', f'{self.commit}:{self.moved.get(rel, rel)}')
+        """The file's text before the change, None if it is new to the check."""
+        old = self.moved.get(rel, rel)
+        return git('show', f'{self.commit}:{old}') if is_checked(old) else None
 
 
 def warning(rel, message):
@@ -178,13 +186,14 @@ def main():
     base = Base(args.base) if args.base else None
     errors = 0
     long_files = 0
+    over_limit = 0
     files = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = [d for d in dirnames if d not in ('target', '.git', 'node_modules') and not (d == 'vendor' and Path(dirpath) == ROOT)]
         files += [Path(dirpath) / f for f in filenames if f.endswith('.rs')]
     for path in sorted(files):
         rel = path.relative_to(ROOT).as_posix()
-        if rel in TABLES or is_test_file(rel):
+        if not is_checked(rel):
             continue
         text = path.read_text(encoding='utf-8')
         count = code_lines(text)
@@ -193,6 +202,7 @@ def main():
         if count <= WARN:
             continue
         long_files += 1
+        over_limit += count > LIMIT
         if base:
             before = base.text(rel)
             if before is not None and before.splitlines() == text.splitlines():
@@ -210,7 +220,8 @@ def main():
                 errors += 1
         else:
             warning(rel, f'{rel}: {count} lines (ADR-0001 asks for {WARN} or fewer); consider splitting it at a real seam')
-    print(f'ADR-0001: {long_files} file(s) over {WARN} lines, {errors} error(s)')
+    result = f'{over_limit} of them over {LIMIT} (warnings only)' if args.warn_only else f'{errors} error(s)'
+    print(f'ADR-0001: {long_files} file(s) over {WARN} lines, {result}')
     return bool(errors)
 
 
