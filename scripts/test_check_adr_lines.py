@@ -1,9 +1,11 @@
 """Self-check of check-adr-lines.py in a temporary git repository: python scripts/test_check_adr_lines.py"""
-import os, pathlib, shutil, subprocess, sys, tempfile
+import os, pathlib, runpy, shutil, subprocess, sys, tempfile
 
 SCRIPT = pathlib.Path(__file__).with_name("check-adr-lines.py")
-TABLE = "common/src/tables.rs"  # in TABLES
-OLD = "plugins/view-bar-spotify/src/scene.rs"  # in GRANDFATHERED with 708 lines
+# read from the script, so that these lists can change without touching this file
+LISTS = runpy.run_path(str(SCRIPT))
+TABLE = min(LISTS["TABLES"])
+OLD, OLD_COUNT = min(LISTS["GRANDFATHERED"].items(), default=(None, 0))
 ENV = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS" and not k.startswith("GIT_")}
 INLINE_TESTS = "#[cfg(test)]\nmod tests {\n" + "    // test\n" * 400 + "}\n"
 
@@ -45,8 +47,9 @@ with tempfile.TemporaryDirectory() as directory:
     shutil.copy(SCRIPT, repo / "scripts")
     git("init", "-q")
     for rel, count in {"small.rs": 250, "near.rs": 495, "over.rs": 510, "big_tests.rs": 900, "vendor/lib.rs": 900,
-                       TABLE: 900, OLD: 708}.items():
-        write(rel, count)
+                       TABLE: 900, OLD: OLD_COUNT}.items():
+        if rel:
+            write(rel, count)
     git("add", "-A")
     git("commit", "-qm", "base")
     git("branch", "base")
@@ -63,7 +66,7 @@ with tempfile.TemporaryDirectory() as directory:
           env={"GITHUB_ACTIONS": "true"})
 
     # a file already over the limit
-    check("not part of the change", 0, lambda: write("small.rs", 260), *pr, lacks="over.rs")
+    check("not part of the change", 0, lambda: write("small.rs", 260), *pr, has="ADR-0001: 0 changed file(s)", lacks="over.rs")
     check("grows", 1, lambda: write("over.rs", 511), *pr, has="over.rs: 511 lines, up from 510")
     check("shrinks", 0, lambda: write("over.rs", 505), *pr, has="warning: over.rs: 505 lines")
 
@@ -77,9 +80,10 @@ with tempfile.TemporaryDirectory() as directory:
 
     # without a base
     check("--warn-only", 0, lambda: None, "--warn-only", has="warning: over.rs: 510 lines")
-    check("--warn-only summary", 0, lambda: None, "--warn-only", has="2 of them over 500 (warnings only)", lacks="error")
-    check("whole tree", 1, lambda: None, has="over.rs: 510 lines", lacks=f"{OLD}: 708 lines (ADR-0001 limit")
-    check("grandfathered file grows", 1, lambda: write(OLD, 709), has=f"{OLD}: 709 lines, up from 708")
+    check("--warn-only summary", 0, lambda: None, "--warn-only", has=f"{2 if OLD else 1} of them over 500 (warnings only)", lacks="error")
+    check("whole tree", 1, lambda: None, has="over.rs: 510 lines", lacks=f"{OLD}: {OLD_COUNT} lines (ADR-0001 limit")
+    if OLD:
+        check("grandfathered file grows", 1, lambda: write(OLD, OLD_COUNT + 1), has=f"{OLD}: {OLD_COUNT + 1} lines, up from {OLD_COUNT}")
     check("unknown base", 1, lambda: None, "--base", "nowhere", has="fetch it first")
 
 print("OK")

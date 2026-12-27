@@ -201,8 +201,6 @@ def main():
             print(f'note: {rel} is at or below {LIMIT} lines now; remove it from GRANDFATHERED')
         if count <= WARN:
             continue
-        long_files += 1
-        over_limit += count > LIMIT
         if base:
             before = base.text(rel)
             if before is not None and before.splitlines() == text.splitlines():
@@ -210,6 +208,8 @@ def main():
             allowed = code_lines(before) if before is not None else 0
         else:
             allowed = GRANDFATHERED.get(rel, 0)
+        long_files += 1
+        over_limit += count > LIMIT
         if count > max(LIMIT, allowed):
             grown = f', up from {allowed}' if allowed else ''
             message = f'{rel}: {count} lines{grown} (ADR-0001 limit is {LIMIT}); split it, or add the file to the ADR exceptions'
@@ -221,7 +221,8 @@ def main():
         else:
             warning(rel, f'{rel}: {count} lines (ADR-0001 asks for {WARN} or fewer); consider splitting it at a real seam')
     result = f'{over_limit} of them over {LIMIT} (warnings only)' if args.warn_only else f'{errors} error(s)'
-    print(f'ADR-0001: {long_files} file(s) over {WARN} lines, {result}')
+    scope = 'changed file(s)' if base else 'file(s)'
+    print(f'ADR-0001: {long_files} {scope} over {WARN} lines, {result}')
     return bool(errors)
 
 
