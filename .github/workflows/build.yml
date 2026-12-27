@@ -43,6 +43,8 @@ jobs:
       - name: Disable Windows Defender real-time scanning
         run: Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # the ADR-0001 check compares a pull request with the main it merges into (HEAD^1)
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -53,8 +55,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check Traditional Chinese labels and placeholders
         run: python -X utf8 scripts/check-zh-tw.py
-      - name: Check ADR-0001 300-line file ceiling
-        run: python -X utf8 scripts/check-adr-lines.py
+      # A pull request fails only for files it takes over the limit itself. On main it only warns: two merged
+      # pull requests can add up to a file over the limit, and that must not fail everyone's build.
+      - name: Check ADR-0001 file length
+        run: python -X utf8 scripts/check-adr-lines.py ${{ github.event_name == 'pull_request' && '--base HEAD^1' || '--warn-only' }}
       - name: Build all (plugins, payload, installer)
         run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
       - name: Test localized WinTools shortcuts

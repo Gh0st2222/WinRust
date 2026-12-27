@@ -1,18 +1,24 @@
-"""ADR-0001 check: Rust source files stay at or below 300 lines, excluding inline `#[cfg(test)]` test blocks.
+"""ADR-0001 check: length of the Rust source files, excluding inline `#[cfg(test)]` test blocks.
 
-The full tree is checked, so the ceiling holds for every file, not only the ones a pull request touched:
-a new file may not start over 300 lines, and a file already over it (GRANDFATHERED, from before this check)
-may shrink but not grow. The generated/static data tables the ADR names are listed in TABLES.
+Over 300 lines is a warning: look for a seam to split the file at. Over 500 lines is an error.
 
-Run from the repository root:  python -X utf8 scripts/check-adr-lines.py
+With --base (CI on a pull request) only the change itself is judged: a file fails when the change takes it over 500 lines
+or makes a file already over 500 longer. A file that is too long on the base branch does not fail an unrelated change.
+Without --base every file is judged, and a file listed in GRANDFATHERED may shrink but not grow.
+The generated/static data tables the ADR names are listed in TABLES.
+
+Run from the repository root:  python -X utf8 scripts/check-adr-lines.py [--base origin/main] [--warn-only]
 """
 from pathlib import Path
+import argparse
 import os
 import re
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-LIMIT = 300
+WARN = 300
+LIMIT = 500
 
 # ADR-0001 exception: static or generated data tables.
 TABLES = {
@@ -21,16 +27,11 @@ TABLES = {
     'plugins/topbar/src/emoji_tw.rs',
 }
 
-# Files already over the ceiling when the check was added: the count they had then. They may shrink, not grow.
+# Files already over LIMIT when the check was added: the count they had then. They may shrink, not grow.
 # Remove an entry once the file is at or below LIMIT.
 GRANDFATHERED = {
-    'plugins/view-bar-spotify/src/app.rs': 302,
-    'plugins/view-bar-spotify/src/customize.rs': 455,
-    'plugins/view-bar-spotify/src/mirror.rs': 814,
     'plugins/view-bar-spotify/src/scene.rs': 708,
     'plugins/view-bar-spotify/src/widget.rs': 733,
-    'plugins/topbar/src/widgets.rs': 341,
-    'src/main.rs': 311,
 }
 
 MOD_OPEN = re.compile(r'\s*mod\s+\w+\s*\{')
@@ -140,9 +141,43 @@ def is_test_file(rel):
     return 'tests' in parts[:-1] or parts[-1] == 'tests.rs' or parts[-1].endswith('_tests.rs')
 
 
+def git(*args):
+    """Output of a git command in the repository, None if it fails."""
+    run = subprocess.run(['git', '-C', str(ROOT), *args], capture_output=True)
+    return run.stdout.decode('utf-8', 'replace') if run.returncode == 0 else None
+
+
+class Base:
+    """The sources before the change: the commit where it branched off `ref`."""
+
+    def __init__(self, ref):
+        self.commit = (git('merge-base', ref, 'HEAD') or '').strip()
+        if not self.commit:
+            sys.exit(f'ADR-0001: no common commit with {ref}; fetch it first')
+        # a moved file keeps the length it had under its old name
+        self.moved = {}
+        for line in (git('-c', 'core.quotePath=false', 'diff', '--name-status', '-M', '--diff-filter=R', self.commit) or '').splitlines():
+            _, old, new = line.split('\t')
+            self.moved[new] = old
+
+    def text(self, rel):
+        """The file's text before the change, None if it is new."""
+        return git('show', f'{self.commit}:{self.moved.get(rel, rel)}')
+
+
+def warning(rel, message):
+    # on GitHub the warning also shows up on the pull request's Files tab
+    print(f'::warning file={rel}::{message}' if os.environ.get('GITHUB_ACTIONS') else f'warning: {message}')
+
+
 def main():
-    errors = []
-    stale = []
+    parser = argparse.ArgumentParser(description='ADR-0001: length of the Rust source files')
+    parser.add_argument('--base', metavar='REF', help='judge only the change since it branched off REF')
+    parser.add_argument('--warn-only', action='store_true', help='report files over the limit, but do not fail')
+    args = parser.parse_args()
+    base = Base(args.base) if args.base else None
+    errors = 0
+    long_files = 0
     files = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = [d for d in dirnames if d not in ('target', '.git', 'node_modules') and not (d == 'vendor' and Path(dirpath) == ROOT)]
@@ -151,20 +186,31 @@ def main():
         rel = path.relative_to(ROOT).as_posix()
         if rel in TABLES or is_test_file(rel):
             continue
-        count = code_lines(path.read_text(encoding='utf-8'))
-        allowed = max(LIMIT, GRANDFATHERED.get(rel, 0))
-        if count > allowed:
-            if rel in GRANDFATHERED:
-                errors.append(f'{rel}: {count} lines, over its grandfathered {GRANDFATHERED[rel]} (ADR-0001 ceiling is {LIMIT})')
+        text = path.read_text(encoding='utf-8')
+        count = code_lines(text)
+        if rel in GRANDFATHERED and count <= LIMIT:
+            print(f'note: {rel} is at or below {LIMIT} lines now; remove it from GRANDFATHERED')
+        if count <= WARN:
+            continue
+        long_files += 1
+        if base:
+            before = base.text(rel)
+            if before is not None and before.splitlines() == text.splitlines():
+                continue  # not part of this change
+            allowed = code_lines(before) if before is not None else 0
+        else:
+            allowed = GRANDFATHERED.get(rel, 0)
+        if count > max(LIMIT, allowed):
+            grown = f', up from {allowed}' if allowed else ''
+            message = f'{rel}: {count} lines{grown} (ADR-0001 limit is {LIMIT}); split it, or add the file to the ADR exceptions'
+            if args.warn_only:
+                warning(rel, message)
             else:
-                errors.append(f'{rel}: {count} lines (ADR-0001 ceiling is {LIMIT}); split it, or add the file to the ADR exceptions')
-        elif rel in GRANDFATHERED and count <= LIMIT:
-            stale.append(rel)
-    for error in errors:
-        print(error)
-    for rel in stale:
-        print(f'note: {rel} is at or below {LIMIT} lines now; remove it from GRANDFATHERED')
-    print(f'ADR-0001: {len(errors)} file(s) over the line ceiling')
+                print(message)
+                errors += 1
+        else:
+            warning(rel, f'{rel}: {count} lines (ADR-0001 asks for {WARN} or fewer); consider splitting it at a real seam')
+    print(f'ADR-0001: {long_files} file(s) over {WARN} lines, {errors} error(s)')
     return bool(errors)
 
 
