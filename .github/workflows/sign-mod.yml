@@ -20,27 +20,47 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # the protection rules of the environment
+      actions: read # the protection and branch rules of the environment
+    outputs:
+      files: ${{ steps.check.outputs.files }} # the checked names: the sign job must not read the input itself
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Check the request and show what will be signed
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
           FILES: ${{ inputs.files }}
+          # this job is outside the environment: a key it can see is open to every workflow
+          OPEN_KEY: ${{ secrets.MODS_SIGNING_KEY != '' }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
+          # `read` below stops at a line break: the names after it would not be checked or shown
+          case "$FILES" in *[$'\n\r']*) fail "Give all the file names on one line.";; esac
           grep -qxE '[0-9a-f]{64}' <(tr -d '\r' < mods-key.pub) || fail "mods-key.pub holds no key yet: see mods/README.md."
           # GitHub makes a missing environment by itself, without any protection: then anyone who can run this could sign
-          rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/mod-signing" \
-            --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length') || fail "There is no mod-signing environment: see mods/README.md."
-          [ "$rules" -gt 0 ] || fail "The mod-signing environment has no required reviewers: see mods/README.md."
+          environment="repos/$GITHUB_REPOSITORY/environments/mod-signing"
+          rules=$(gh api "$environment" --jq '[.protection_rules[]? | select(.type == "required_reviewers")]
+            | "\(length) \(any(.prevent_self_review == true))"') || fail "Could not read the mod-signing environment. HTTP 404 above: it does not exist yet, see mods/README.md."
+          read -r reviewers two_people <<< "$rules"
+          [ "$reviewers" -gt 0 ] || fail "The mod-signing environment has no required reviewers: see mods/README.md."
+          # with another branch allowed, a changed copy of this workflow there could ask for the key
+          branches=$(gh api "$environment" --jq '.deployment_branch_policy.custom_branch_policies == true') || fail "Could not read the mod-signing environment."
+          if [ "$branches" = true ]; then
+            branches=$(gh api "$environment/deployment-branch-policies" --jq '[.branch_policies[] | "\(.type // "branch"):\(.name)"] | join(" ")') || fail "Could not read the deployment branches of mod-signing."
+          fi
+          [ "$branches" = "branch:main" ] || fail "The mod-signing environment must allow only the branch main (Deployment branches: selected): see mods/README.md."
+          [ "$OPEN_KEY" = false ] || fail "MODS_SIGNING_KEY is a secret of the repository or organization, open to every workflow. Keep it only in the mod-signing environment: see mods/README.md."
           read -ra files <<< "$FILES"
           [ "${#files[@]}" -gt 0 ] || fail "No file given."
           {
             echo "Approve only if you reviewed these exact files:"
             echo
+            if [ "$two_people" != true ]; then
+              echo "> One person can start and approve this run: **Prevent self-review** is off in the mod-signing environment."
+              echo
+            fi
             echo "| File | SHA-256 |"
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -51,6 +71,7 @@ jobs:
             sha=$(sha256sum "mods/$f" | cut -d' ' -f1)
             echo "| [$f]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/mods/$f) | \`$sha\` |" >> "$GITHUB_STEP_SUMMARY"
           done
+          echo "files=${files[*]}" >> "$GITHUB_OUTPUT"
 
   sign:
     needs: check
@@ -68,7 +89,7 @@ jobs:
       - name: Sign
         env:
           MODS_SIGNING_KEY: ${{ secrets.MODS_SIGNING_KEY }}
-          FILES: ${{ inputs.files }}
+          FILES: ${{ needs.check.outputs.files }}
         run: |
           if (-not $env:MODS_SIGNING_KEY) { throw 'The mod-signing environment has no MODS_SIGNING_KEY secret: see mods/README.md.' }
           $key = Join-Path $env:RUNNER_TEMP 'mods-signing.key'
@@ -76,13 +97,13 @@ jobs:
               [IO.File]::WriteAllText($key, $env:MODS_SIGNING_KEY.Trim())
               $env:MODS_SIGNING_KEY = $null
               $env:WINRUST_SIGNING_KEY = $key
-              .\scripts\sign-mods.ps1 -Moderators -Files ($env:FILES.Trim() -split '\s+')
+              .\scripts\sign-mods.ps1 -Moderators -Files ($env:FILES -split ' ')
           } finally { Remove-Item $key -ErrorAction SilentlyContinue }
       - name: Push a branch with the signed list
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          FILES: ${{ inputs.files }}
+          FILES: ${{ needs.check.outputs.files }}
         run: |
           branch="feature/sign-mods-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" # other names are closed by the branch rules
           git add mods/checked.txt mods/checked.sig

@@ -1,12 +1,13 @@
 //! "Checked by a moderator": `mods/verified.txt` lists the SHA-256 of every reviewed mod file, `mods/verified.sig` is the
 //! owner's ed25519 signature of its exact bytes (scripts\sign-mods.ps1, the same key as the update manifests; the first
-//! line keeps the two kinds of file apart). Only the public key is built in, so nobody else can mark a mod as checked.
+//! line keeps the two kinds of file apart).
 //!
 //!   winrust-mods 1
 //!   <sha256 hex> <file name>
 //!
 //! `mods/checked.txt` + `mods/checked.sig` are the same for the mods the other moderators check: the "sign mod" workflow
 //! signs that list with a key of its own (`mods-key.pub`), which the updater does not know, so it cannot sign an update.
+//! Only the two public keys are built in: nobody without one of the private keys can mark a mod as checked.
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 

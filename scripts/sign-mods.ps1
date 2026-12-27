@@ -13,8 +13,15 @@ $sig = Join-Path $mods "$name.sig"
 # never the owner's update key for the moderators' list
 if ($Moderators -and -not $env:WINRUST_SIGNING_KEY) { throw 'WINRUST_SIGNING_KEY must name the file with the moderators'' key' }
 cargo build --release -p winrust-sign --manifest-path (Join-Path $root 'Cargo.toml'); if ($LASTEXITCODE) { throw 'winrust-sign build failed' }
+$tool = Join-Path $root 'target\release\winrust-sign.exe'
+$pub = Join-Path $root 'mods-key.pub'
 $map = @{}
 if (Test-Path $list) {
+    if ($Moderators) {
+        # signing keeps the entries that are there: without this, one added by hand or by a bad merge would become valid
+        & $tool verify $list $sig $pub
+        if ($LASTEXITCODE) { throw 'mods\checked.txt does not match checked.sig and mods-key.pub, so its entries cannot be kept. Restore both files, or delete both to start a new list.' }
+    }
     Get-Content $list -Encoding UTF8 | Select-Object -Skip 1 | ForEach-Object { $h, $f = $_ -split ' ', 2; if ($f) { $map[$f] = $h } }
 }
 $index = Get-Content (Join-Path $mods 'index.txt') -Encoding UTF8
@@ -29,11 +36,11 @@ foreach ($f in $Files) {
 }
 $lines = $map.Keys | Where-Object { Test-Path (Join-Path $mods $_) } | Sort-Object | ForEach-Object { "$($map[$_]) $_" }
 [IO.File]::WriteAllText($list, "winrust-mods 1`n" + (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
-& (Join-Path $root 'target\release\winrust-sign.exe') sign $list $sig
+& $tool sign $list $sig
 if ($LASTEXITCODE) { throw 'signing failed (no key?)' }
 if ($Moderators) {
     # a key that does not belong to mods-key.pub would leave every mod of the list unchecked, without a word
-    & (Join-Path $root 'target\release\winrust-sign.exe') verify $list $sig (Join-Path $root 'mods-key.pub')
+    & $tool verify $list $sig $pub
     if ($LASTEXITCODE) { throw 'the private key does not belong to mods-key.pub' }
 }
 "signed: mods\$name.txt, mods\$name.sig. Commit both together with the mod."

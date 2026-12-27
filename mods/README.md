@@ -145,7 +145,7 @@ After reviewing a mod (and its every later change), once it is on `main`:
 2. A reviewer of the `mod-signing` environment opens the run, compares the files and hashes in its summary with what was reviewed, and approves.
 3. Open the pull request from the link in the summary and merge it. The store shows the mark, no WinRust update needed.
 
-It writes the files' SHA-256 into `checked.txt` and signs the list into `checked.sig` with the moderators' key, which can sign nothing but this list. Merge one such pull request before starting the next: both change the same list. Never edit `checked.txt` or `verified.txt` by hand: the signature stops matching and every mod in that list loses its mark.
+It writes the files' SHA-256 into `checked.txt` and signs the list into `checked.sig` with the moderators' key, which can sign nothing but this list. Merge one such pull request before starting the next: both change the same list. Never edit `checked.txt` or `verified.txt` by hand: the signature stops matching and every mod in that list loses its mark. The workflow then refuses to sign until `checked.txt` and `checked.sig` are restored.
 
 The owner can also sign on their own PC. This is a second list, `verified.txt` and `verified.sig`, signed with the project key (the same key as the update manifests). Commit both with the mod:
 
@@ -161,7 +161,7 @@ Files in this folder keep LF line ends (`.gitattributes`), so the hash matches w
 
 Until this is done, `mods-key.pub` says `none`, WinRust does not ask for the second list and the workflow stops with an error.
 
-1. In the repository settings, make an environment `mod-signing`. Add the moderators as **required reviewers** (turn on **Prevent self-review** to need two people), and under **Deployment branches** allow only `main`: otherwise a changed workflow on another branch could ask for the key.
+1. In the repository settings, make an environment `mod-signing`. Add the moderators as **required reviewers**, and under **Deployment branches** choose selected branches and add only `main`: otherwise a changed workflow on another branch could ask for the key. The workflow refuses to run without these two. Turn on **Prevent self-review** to need two people; while it is off, one moderator can start and approve a run, and its summary says so.
 2. Make the key, in the repository folder:
 
    ```powershell
@@ -171,7 +171,7 @@ Until this is done, `mods-key.pub` says `none`, WinRust does not ask for the sec
    Remove-Item Env:WINRUST_SIGNING_KEY   # else a release from this window is signed with the wrong key
    ```
 
-3. Put the content of `mods-signing.key` into the secret `MODS_SIGNING_KEY` **of that environment**, not of the repository: a repository secret is open to every workflow. Never put `update-signing.key` on GitHub.
+3. Put the content of `mods-signing.key` into the secret `MODS_SIGNING_KEY` **of that environment**, not of the repository: a repository secret is open to every workflow, and this one refuses to run with it. Never put `update-signing.key` on GitHub.
 4. Commit `mods-key.pub`. Marks from the new list show in WinRust versions built after that.
 
-To add or remove a moderator, change the reviewers of the environment. If the key leaks, make a new one the same way (move the old key file away first), sign the list again and release: versions with the old key trust it until they update.
+To add or remove a moderator, change the reviewers of the environment. If the key leaks or is lost, make a new one the same way (move the old key file away first), delete `checked.txt` and `checked.sig` in the same commit as the new `mods-key.pub`, sign the mods again and release: versions with the old key trust it until they update.

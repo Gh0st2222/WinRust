@@ -5,7 +5,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
-# The owner's release signing tool (release.ps1 runs it). Not part of the installer or its payload.
+# Signs releases (release.ps1) and the lists of checked mods (sign-mods.ps1, also from the "sign mod" workflow). Not part
+# of the installer or its payload.
 [dependencies]
 ed25519-dalek = "3.0.0"
 getrandom = "0.2.15"
