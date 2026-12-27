@@ -1,0 +1,94 @@
+# Marks reviewed store mods as "Checked by a moderator" with the moderators' key (mods/README.md, "For moderators").
+# Someone runs it from the Actions tab, a reviewer of the `mod-signing` environment approves, and it pushes a branch with
+# the signed list. A person opens the pull request from the link in the run's summary: main takes nothing without the
+# required checks, and they do not start for a pull request that a workflow opened.
+name: sign mod
+run-name: "Sign ${{ inputs.files }}"
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: 'Reviewed mod files on main, separated by spaces: name.rhai other.txt'
+        required: true
+
+permissions: {}
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the protection rules of the environment
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the request and show what will be signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: ${{ inputs.files }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          grep -qxE '[0-9a-f]{64}' <(tr -d '\r' < mods-key.pub) || fail "mods-key.pub holds no key yet: see mods/README.md."
+          # GitHub makes a missing environment by itself, without any protection: then anyone who can run this could sign
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/mod-signing" \
+            --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length') || fail "There is no mod-signing environment: see mods/README.md."
+          [ "$rules" -gt 0 ] || fail "The mod-signing environment has no required reviewers: see mods/README.md."
+          read -ra files <<< "$FILES"
+          [ "${#files[@]}" -gt 0 ] || fail "No file given."
+          {
+            echo "Approve only if you reviewed these exact files:"
+            echo
+            echo "| File | SHA-256 |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in "${files[@]}"; do
+            [[ "$f" =~ ^[A-Za-z0-9_-]+\.(txt|rhai)$ ]] || fail "Not the name of a mod file."
+            [ -f "mods/$f" ] || fail "$f is not in mods/ on main."
+            cut -d'|' -f1 mods/index.txt | tr -d ' \t\r' | grep -qxF -- "$f" || fail "$f is not listed in mods/index.txt."
+            sha=$(sha256sum "mods/$f" | cut -d' ' -f1)
+            echo "| [$f]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/mods/$f) | \`$sha\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  sign:
+    needs: check
+    environment: mod-signing # waits for a reviewer; only this environment holds the key
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the branch with the signed list
+    steps:
+      - uses: actions/checkout@v4 # the same commit the check job showed
+        with:
+          persist-credentials: false
+      - name: Build the signing tool # before the step that has the key
+        run: cargo build --release --locked -p winrust-sign
+      - name: Sign
+        env:
+          MODS_SIGNING_KEY: ${{ secrets.MODS_SIGNING_KEY }}
+          FILES: ${{ inputs.files }}
+        run: |
+          if (-not $env:MODS_SIGNING_KEY) { throw 'The mod-signing environment has no MODS_SIGNING_KEY secret: see mods/README.md.' }
+          $key = Join-Path $env:RUNNER_TEMP 'mods-signing.key'
+          try {
+              [IO.File]::WriteAllText($key, $env:MODS_SIGNING_KEY.Trim())
+              $env:MODS_SIGNING_KEY = $null
+              $env:WINRUST_SIGNING_KEY = $key
+              .\scripts\sign-mods.ps1 -Moderators -Files ($env:FILES.Trim() -split '\s+')
+          } finally { Remove-Item $key -ErrorAction SilentlyContinue }
+      - name: Push a branch with the signed list
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: ${{ inputs.files }}
+        run: |
+          branch="feature/sign-mods-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" # other names are closed by the branch rules
+          git add mods/checked.txt mods/checked.sig
+          if git diff --cached --quiet; then echo "Already signed, nothing to do." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -q -m "mods: mark as checked: $FILES" -m "Signed by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          git push -q "https://x-access-token:$GH_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY" "HEAD:refs/heads/$branch"
+          echo "Signed. **[Open the pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)** and merge it: the store shows the mark once it is on main." >> "$GITHUB_STEP_SUMMARY"

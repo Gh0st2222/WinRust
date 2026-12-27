@@ -28,7 +28,7 @@ service, or the journal is not read up to its end), it walks the folder after th
 | `regsweep.rs` | registry traces of a deleted file: scan, back up to a `.reg`, then delete |
 | `mods_rt.rs`, `mods_rt/{dispatch,pace}.rs` | the runtime: `every` / `at` timers, `on` events, hooks, search rows, and text expansion |
 | `script.rs`, `script/{host,syntax,engine}.rs`, `script_host.rs` | the Rhai mod language, syntax preprocessor, sandboxed engine, and Win32 host bindings |
-| `signed.rs` | checks `mods/verified.txt` against `mods/verified.sig` ("checked by a moderator") |
+| `signed.rs` | checks `mods/verified.txt` (owner's key) and `mods/checked.txt` (moderators' key) against their `.sig` ("checked by a moderator") |
 | `store_win.rs`, `store_win/{wnd,paint}.rs` | the mod store window, drawn by hand |
 | `apps_win.rs`, `apps_win/paint.rs` | the WinRust app store window |
 | `issue_win.rs` | in-app issue reporting dialog |
@@ -36,4 +36,4 @@ service, or the journal is not read up to its end), it walks the folder after th
 ## Mods
 
 `.rhai` mods run in a sandbox (`script.rs` and `script/{host,engine}.rs` decide what they may do); `.txt` mods (`common/src/mods.rs`) can run any command.
-`mods/index.txt` must list every mod. Files in `mods/` are signed by the owner only after review: do not edit `verified.*` or run `scripts\sign-mods.ps1`.
+`mods/index.txt` must list every mod. Files in `mods/` are signed by the owner or a moderator only after review: do not edit `verified.*` or `checked.*`, run `scripts\sign-mods.ps1` or start the "sign mod" workflow.

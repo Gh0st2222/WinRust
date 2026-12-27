@@ -4,10 +4,19 @@
 //!
 //!   winrust-mods 1
 //!   <sha256 hex> <file name>
+//!
+//! `mods/checked.txt` + `mods/checked.sig` are the same for the mods the other moderators check: the "sign mod" workflow
+//! signs that list with a key of its own (`mods-key.pub`), which the updater does not know, so it cannot sign an update.
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 pub const KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../update-key.pub"));
+/// The moderators' key. The file holds no key until the owner makes one: then there is no second list to ask for.
+pub const MODS_KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods-key.pub"));
+
+pub fn is_key(key_hex: &str) -> bool {
+    unhex(key_hex).is_some_and(|k| k.len() == 32)
+}
 
 pub fn sha256_hex(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
@@ -55,5 +64,15 @@ mod tests {
         let manifest = "winrust-manifest 1\n";
         assert!(verified(manifest.as_bytes(), &hex(&k.sign(manifest.as_bytes()).to_bytes()), &pubk).is_none(), "a release manifest is not a mod list");
         assert_eq!(KEY.trim().len(), 64);
+    }
+
+    #[test]
+    fn moderators_key() {
+        assert!(!is_key("") && !is_key("none") && !is_key(&"0".repeat(62)) && is_key(KEY));
+        assert!(is_key(MODS_KEY) || MODS_KEY.trim() == "none", "mods-key.pub: a public key or the word none");
+        assert_ne!(MODS_KEY.trim(), KEY.trim(), "the update key must not be used for the moderators' list");
+        let k = SigningKey::from_bytes(&[7; 32]);
+        let body = "winrust-mods 1\n";
+        assert!(verified(body.as_bytes(), &hex(&k.sign(body.as_bytes()).to_bytes()), "none").is_none(), "no key, no checked mods");
     }
 }

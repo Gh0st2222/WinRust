@@ -240,7 +240,7 @@ mod tests {
     fn repo_catalog_matches_files() {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods");
         let idx = parse_index(&std::fs::read_to_string(d.join("index.txt")).unwrap());
-        let mut files: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| (n.ends_with(".txt") || n.ends_with(".rhai")) && n != "index.txt" && n != "verified.txt").collect();
+        let mut files: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| (n.ends_with(".txt") || n.ends_with(".rhai")) && !["index.txt", "verified.txt", "checked.txt"].contains(&n.as_str())).collect();
         files.sort();
         let mut listed: Vec<String> = idx.iter().map(|e| e.file.clone()).collect();
         listed.sort();

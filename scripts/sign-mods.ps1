@@ -1,12 +1,17 @@
-# Moderator: marks store mods as checked after review. Usage: scripts\sign-mods.ps1 <file.txt|file.rhai>...
+# Marks store mods as checked after review. Usage: scripts\sign-mods.ps1 <file.txt|file.rhai>...
 # Writes the file's SHA-256 into mods\verified.txt and signs that list (mods\verified.sig) with the owner's key
 # (%USERPROFILE%\.winrust\update-signing.key, tools/winrust-sign). WinRust shows "Checked by a moderator" only for a mod
 # whose downloaded bytes match the signed hash. A file changed later loses the mark until it is checked and signed again.
-param([Parameter(Mandatory)][string[]]$Files)
+# -Moderators: the moderators' list (mods\checked.txt, checked.sig) and key instead; .github/workflows/sign-mod.yml runs that.
+param([Parameter(Mandatory)][string[]]$Files, [switch]$Moderators)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $mods = Join-Path $root 'mods'
-$list = Join-Path $mods 'verified.txt'
+$name = if ($Moderators) { 'checked' } else { 'verified' }
+$list = Join-Path $mods "$name.txt"
+$sig = Join-Path $mods "$name.sig"
+# never the owner's update key for the moderators' list
+if ($Moderators -and -not $env:WINRUST_SIGNING_KEY) { throw 'WINRUST_SIGNING_KEY must name the file with the moderators'' key' }
 cargo build --release -p winrust-sign --manifest-path (Join-Path $root 'Cargo.toml'); if ($LASTEXITCODE) { throw 'winrust-sign build failed' }
 $map = @{}
 if (Test-Path $list) {
@@ -24,6 +29,11 @@ foreach ($f in $Files) {
 }
 $lines = $map.Keys | Where-Object { Test-Path (Join-Path $mods $_) } | Sort-Object | ForEach-Object { "$($map[$_]) $_" }
 [IO.File]::WriteAllText($list, "winrust-mods 1`n" + (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
-& (Join-Path $root 'target\release\winrust-sign.exe') sign $list (Join-Path $mods 'verified.sig')
+& (Join-Path $root 'target\release\winrust-sign.exe') sign $list $sig
 if ($LASTEXITCODE) { throw 'signing failed (no key?)' }
-"signed: mods\verified.txt, mods\verified.sig. Commit both together with the mod."
+if ($Moderators) {
+    # a key that does not belong to mods-key.pub would leave every mod of the list unchecked, without a word
+    & (Join-Path $root 'target\release\winrust-sign.exe') verify $list $sig (Join-Path $root 'mods-key.pub')
+    if ($LASTEXITCODE) { throw 'the private key does not belong to mods-key.pub' }
+}
+"signed: mods\$name.txt, mods\$name.sig. Commit both together with the mod."

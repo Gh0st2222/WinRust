@@ -1,9 +1,22 @@
 use crate::*;
 
-pub(crate) static CHECKED: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+/// (sha256, file) of every mod a moderator checked: the owner's list and the moderators' one. A file can be in both.
+pub(crate) static CHECKED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// `mods/<name>.txt` if `mods/<name>.sig` is its signature by `key`, else nothing.
+fn signed_list(name: &str, key: &str) -> Vec<(String, String)> {
+    use winrust_common::mods;
+    if !signed::is_key(key) {
+        return vec![];
+    }
+    mods::fetch(&format!("{}{name}.txt", mods::STORE))
+        .zip(mods::fetch(&format!("{}{name}.sig", mods::STORE)))
+        .and_then(|(t, s)| signed::verified(t.as_bytes(), &s, key))
+        .unwrap_or_default()
+}
 
 /// The store's catalog with each mod's "checked by a moderator" mark, downloaded at most every 10 minutes (each keystroke
-/// asks again). Worker threads only. A missing or wrongly signed verified list just leaves every mod unchecked.
+/// asks again). Worker threads only. A missing or wrongly signed list just leaves its mods unchecked.
 pub(crate) fn store_catalog() -> Option<Vec<(winrust_common::mods::Entry, bool)>> {
     use winrust_common::mods;
     static CACHE: std::sync::Mutex<Option<(Instant, Vec<mods::Entry>)>> = std::sync::Mutex::new(None);
@@ -12,18 +25,16 @@ pub(crate) fn store_catalog() -> Option<Vec<(winrust_common::mods::Entry, bool)>
         Some(l) => l,
         None => {
             let l = mods::catalog()?;
-            let signed = mods::fetch(&format!("{}verified.txt", mods::STORE))
-                .zip(mods::fetch(&format!("{}verified.sig", mods::STORE)))
-                .and_then(|(t, s)| signed::verified(t.as_bytes(), &s, signed::KEY))
-                .unwrap_or_default();
-            *CHECKED.lock().unwrap() = Some(signed.into_iter().map(|(h, f)| (f, h)).collect());
+            let mut signed = signed_list("verified", signed::KEY);
+            signed.extend(signed_list("checked", signed::MODS_KEY));
+            *CHECKED.lock().unwrap() = signed;
             *CACHE.lock().unwrap() = Some((Instant::now(), l.clone()));
             l
         }
     };
-    let checked = CHECKED.lock().unwrap().clone().unwrap_or_default();
+    let checked = CHECKED.lock().unwrap().clone();
     let local = mods::local(&list); // mods put in the folder by hand: listed too, so they do not look uninstalled (#808)
-    Some(list.into_iter().map(|e| { let ok = checked.contains_key(&e.file); (e, ok) }).chain(local.into_iter().map(|e| (e, false))).collect())
+    Some(list.into_iter().map(|e| { let ok = checked.iter().any(|(_, f)| *f == e.file); (e, ok) }).chain(local.into_iter().map(|e| (e, false))).collect())
 }
 
 // A mod file downloaded (and, for .rhai scripts, verified) by a worker thread: lParam = Box<ModGot>.
@@ -45,8 +56,11 @@ pub(crate) struct ModGot {
 /// Runs on the download worker thread so untrusted scripts are never compiled or evaluated on the UI thread.
 fn prepare_mod(file: &str, checked: bool, text: Option<String>) -> ModResult {
     let Some(text) = text else { return ModResult::DownloadFailed };
-    if checked && CHECKED.lock().unwrap().as_ref().and_then(|c| c.get(file).cloned()) != Some(signed::sha256_hex(text.as_bytes())) {
-        return ModResult::Tampered;
+    if checked {
+        let sha = signed::sha256_hex(text.as_bytes());
+        if !CHECKED.lock().unwrap().iter().any(|(h, f)| *h == sha && f == file) {
+            return ModResult::Tampered;
+        }
     }
     let perms = if file.ends_with(".rhai") {
         match script::check(&text) {
@@ -245,6 +259,13 @@ mod tests {
         assert!(matches!(prepare_mod("a.rhai", false, None), ModResult::DownloadFailed));
         // A tampered checked mod is rejected before running script::check
         assert!(matches!(prepare_mod("test-tamper-2849.rhai", true, Some("sleep(1e300)".into())), ModResult::Tampered));
+        // In both lists (checked again after a change): the bytes may match either, nothing else
+        let row = |text: &str| (signed::sha256_hex(text.as_bytes()), "test-two-lists.txt".to_string());
+        CHECKED.lock().unwrap().extend([row("command a = old"), row("command a = new")]);
+        for (text, ok) in [("command a = old", true), ("command a = new", true), ("command a = other", false)] {
+            assert_eq!(matches!(prepare_mod("test-two-lists.txt", true, Some(text.into())), ModResult::Ready { .. }), ok, "{text}");
+        }
+        assert!(matches!(prepare_mod("test-another.txt", true, Some("command a = new".into())), ModResult::Tampered), "the hash of another file");
         // Unchecked .rhai errors are surfaced without panicking
         assert!(matches!(prepare_mod("a.rhai", false, Some("sleep(1e300)".into())), ModResult::ScriptErr(_)));
         // Valid .rhai returns parsed permissions

@@ -12,7 +12,7 @@ parts of Windows. Each program is its own exe; none of them links to another. Th
 | Shared crate | `common/` | `winrust-common`: translations, style, registry, services, MFT, change journal format. See `common/AGENTS.md`. |
 | Programs | `plugins/*`, `ReShell/` | The exes that run on the user's machine. |
 | Glass UI | `vendor/rust-glass` | Renderer for the macOS-style look (used by topbar and oxid-settings). Own project, not in the workspace. |
-| Signing tool | `tools/winrust-sign` | Signs the update manifest and checks it. |
+| Signing tool | `tools/winrust-sign` | Signs the update manifest and the lists of checked mods, and checks a signature. |
 | Mods | `mods/` | Scripts for rust-search (`.rhai`, `.txt`) plus the signed list of reviewed ones. |
 
 ## The plugins
